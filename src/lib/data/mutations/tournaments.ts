@@ -6,7 +6,8 @@ import { addMinutes, fillTimes, maxPointsFor, minutesBetween, nextTime, scoresOf
 import type { GeneratedMatch } from '../../engine/autoMatches';
 import { DEFAULT_TEAM_COLORS } from '../../teamColors';
 import type { EditEntry, MatchKind, PlayerId, ScorerInfo, ServeSide, TeamKey, Tournament, TournamentMatch, TournamentTeam } from '../../types';
-import { editEntry, editor, run, tournamentsCol, trashCol, under } from './core';
+import { auctionsCol, editEntry, editor, run, tournamentsCol, trashCol, under } from './core';
+import { cleanupAuctionSealedBids } from './auctions';
 
 function saveTournament(id: string, fields: Record<string, unknown>, what: string, edits: EditEntry[] = []) {
   run(updateDoc(doc(tournamentsCol, id), { ...fields, ...(edits.length ? { edits: arrayUnion(...edits) } : {}), updatedAt: Date.now() }), what);
@@ -50,7 +51,11 @@ export function deleteTournament(t: Tournament) {
   const batch = writeBatch(db);
   batch.set(doc(trashCol, id), { kind: 'tournament', title: t.name, date: t.date, data, deletedAt: Date.now(), deletedBy: editor().name });
   batch.delete(doc(tournamentsCol, id));
-  run(batch.commit(), 'Deleting the tournament');
+  batch.delete(doc(auctionsCol, id));
+  run(
+    batch.commit().then(() => cleanupAuctionSealedBids(id).catch(() => {})),
+    'Deleting the tournament',
+  );
 }
 
 /** Both teams (names, colours, players; the common player is in both lists) in one write. */

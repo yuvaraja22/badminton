@@ -18,6 +18,7 @@ const PlayerPage = lazy(() => import('./pages/PlayerPage'));
 const AdminPage = lazy(() => import('./pages/AdminPage'));
 const MePage = lazy(() => import('./pages/MePage'));
 const TournamentPage = lazy(() => import('./pages/TournamentPage'));
+const TournamentAuctionPage = lazy(() => import('./pages/TournamentAuctionPage'));
 const TournamentScorerPage = lazy(() => import('./pages/TournamentScorerPage'));
 const SessionMatchPage = lazy(() => import('./pages/SessionMatchPage'));
 
@@ -61,6 +62,7 @@ const router = createBrowserRouter([
       // Sessions and tournaments share one list (Play).
       { path: 'tournaments', element: <Navigate to="/sessions" replace /> },
       { path: 'tournaments/:id', element: <TournamentPage /> },
+      { path: 'tournaments/:id/auction', element: <TournamentAuctionPage /> },
       { path: 'tournaments/:id/matches/:matchId', element: <TournamentScorerPage /> },
       { path: 'leaderboard', element: <LeaderboardPage /> },
       { path: 'players', element: <PlayersPage /> },

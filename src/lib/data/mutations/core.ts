@@ -16,6 +16,7 @@ export const playersCol = collection(db, 'players');
 export const sessionsCol = collection(db, 'sessions');
 export const eventsCol = collection(db, 'events');
 export const tournamentsCol = collection(db, 'tournaments');
+export const auctionsCol = collection(db, 'auctions');
 export const linksCol = collection(db, 'links');
 export const claimsCol = collection(db, 'claims');
 export const trashCol = collection(db, 'trash');

@@ -94,6 +94,267 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // ---------------------------------------------------------------- player auctions
+    // Anyone with the link can watch live. Only admins create/manage an auction; the two linked
+    // playing captains can place bids or pass directly from their own phones. In sealed-bid mode,
+    // each captain's bid stays strictly private (even from admins) until both captains lock in
+    // and record the key in revealedKeys.
+
+    function otherTeam(team) {
+      return team == 'a' ? 'b' : 'a';
+    }
+
+    function isAuctionCaptain(a, team) {
+      return hasLink() && team in ['a', 'b'] && linkedPlayerId() == a.teams[team].captainId;
+    }
+
+    function auctionMaxAllowed(a, team) {
+      let left = a.targetPicks - a.teams[team].picks.size();
+      return left <= 0 ? -1 : a.teams[team].purse - (left - 1) * a.minBasePrice;
+    }
+
+    function validOpenBidAmount(a, team, amt) {
+      let lot = a.currentLot;
+      let minAmt = lot.currentBid == null ? lot.basePrice : lot.currentBid + a.minIncrement;
+      return amt is int && amt >= minAmt && amt <= auctionMaxAllowed(a, team);
+    }
+
+    function sameLotIdentity(oldLot, newLot) {
+      return newLot.keys().hasOnly(['id', 'playerId', 'basePrice', 'phase', 'subRound', 'sealedKey', 'currentBid', 'highestBidder', 'bids', 'passed', 'minBid', 'sealedSubmitted', 'winner', 'finalAmount', 'settledBy', 'tiedAt'])
+        && newLot.id == oldLot.id
+        && newLot.playerId == oldLot.playerId
+        && newLot.basePrice == oldLot.basePrice
+        && newLot.subRound == oldLot.subRound
+        && newLot.sealedKey == oldLot.sealedKey
+        && newLot.minBid == oldLot.minBid
+        && newLot.tiedAt == oldLot.tiedAt;
+    }
+
+    function validOpenSaleResult(oldA, newA, winner, amt) {
+      let other = otherTeam(winner);
+      let newSale = newA.sales[newA.sales.size() - 1];
+      return newA.currentLot.phase == 'sold'
+        && newA.currentLot.winner == winner
+        && newA.currentLot.finalAmount == amt
+        && newA.currentLot.settledBy == 'bid'
+        && newA.teams.keys().hasOnly(['a', 'b'])
+        && newA.teams[other] == oldA.teams[other]
+        && newA.teams[winner].keys().hasOnly(['name', 'color', 'captainId', 'startPurse', 'purse', 'picks'])
+        && newA.teams[winner].name == oldA.teams[winner].name
+        && newA.teams[winner].color == oldA.teams[winner].color
+        && newA.teams[winner].captainId == oldA.teams[winner].captainId
+        && newA.teams[winner].startPurse == oldA.teams[winner].startPurse
+        && newA.teams[winner].purse == oldA.teams[winner].purse - amt
+        && newA.teams[winner].picks == oldA.teams[winner].picks.concat([oldA.currentLot.playerId])
+        && newA.sales.size() == oldA.sales.size() + 1
+        && (oldA.sales.size() == 0 || newA.sales[0 : oldA.sales.size()] == oldA.sales)
+        && newSale.keys().hasOnly(['playerId', 'team', 'amount', 'round', 'at'])
+        && newSale.playerId == oldA.currentLot.playerId
+        && newSale.team == winner
+        && newSale.amount == amt
+        && newSale.round == oldA.round
+        && newSale.at is number;
+    }
+
+    function validOpenBidUpdate(oldA, newA, team) {
+      let lot = oldA.currentLot;
+      let next = newA.currentLot;
+      let other = otherTeam(team);
+      let amt = next.currentBid;
+      return !lot.passed[team]
+        && lot.highestBidder != team
+        && oldA.teams[team].picks.size() < oldA.targetPicks
+        && validOpenBidAmount(oldA, team, amt)
+        && sameLotIdentity(lot, next)
+        && next.highestBidder == team
+        && next.passed == lot.passed
+        && next.sealedSubmitted == lot.sealedSubmitted
+        && next.bids.size() == lot.bids.size() + 1
+        && (lot.bids.size() == 0 || next.bids[0 : lot.bids.size()] == lot.bids)
+        && validLastBidEntry(next.bids[next.bids.size() - 1], team, amt)
+        && (
+          (lot.passed[other] || oldA.teams[other].picks.size() >= oldA.targetPicks)
+            ? (newA.diff(oldA).affectedKeys().hasOnly(['currentLot', 'teams', 'sales', 'updatedAt'])
+                && validOpenSaleResult(oldA, newA, team, amt))
+            : (newA.diff(oldA).affectedKeys().hasOnly(['currentLot', 'updatedAt'])
+                && next.phase == 'bidding'
+                && next.winner == null
+                && next.finalAmount == null
+                && next.settledBy == null)
+        );
+    }
+
+    function validLastBidEntry(b, team, amt) {
+      return b.keys().hasOnly(['team', 'amount', 'at']) && b.team == team && b.amount == amt && b.at is number;
+    }
+
+    function validOpenPassUpdate(oldA, newA, team) {
+      let lot = oldA.currentLot;
+      let next = newA.currentLot;
+      let other = otherTeam(team);
+      return !lot.passed[team]
+        && lot.highestBidder != team
+        && sameLotIdentity(lot, next)
+        && next.currentBid == lot.currentBid
+        && next.highestBidder == lot.highestBidder
+        && next.bids == lot.bids
+        && next.sealedSubmitted == lot.sealedSubmitted
+        && next.passed.keys().hasOnly(['a', 'b'])
+        && next.passed[team] == true
+        && next.passed[other] == lot.passed[other]
+        && (
+          (lot.highestBidder == other && lot.currentBid != null)
+            ? (newA.diff(oldA).affectedKeys().hasOnly(['currentLot', 'teams', 'sales', 'updatedAt'])
+                && validOpenSaleResult(oldA, newA, other, lot.currentBid))
+            : lot.passed[other]
+              ? (newA.diff(oldA).affectedKeys().hasOnly(['currentLot', 'unsold', 'updatedAt'])
+                  && next.phase == 'unsold'
+                  && next.winner == null
+                  && next.finalAmount == null
+                  && next.settledBy == null
+                  && newA.unsold == oldA.unsold.concat([lot.playerId]))
+              : (newA.diff(oldA).affectedKeys().hasOnly(['currentLot', 'updatedAt'])
+                  && next.phase == 'bidding'
+                  && next.winner == null
+                  && next.finalAmount == null
+                  && next.settledBy == null)
+        );
+    }
+
+    function validSealedSubmitUpdate(auctionId, oldA, newA, team) {
+      let lot = oldA.currentLot;
+      let next = newA.currentLot;
+      let other = otherTeam(team);
+      return !lot.sealedSubmitted[team]
+        && sameLotIdentity(lot, next)
+        && next.currentBid == lot.currentBid
+        && next.highestBidder == lot.highestBidder
+        && next.bids == lot.bids
+        && next.passed == lot.passed
+        && next.winner == null
+        && next.finalAmount == null
+        && next.settledBy == null
+        && next.sealedSubmitted.keys().hasOnly(['a', 'b'])
+        && next.sealedSubmitted[team] == true
+        && next.sealedSubmitted[other] == lot.sealedSubmitted[other]
+        && existsAfter(/databases/$(database)/documents/auctions/$(auctionId)/sealedBids/$(lot.sealedKey + '_' + team))
+        && (
+          lot.sealedSubmitted[other] == true
+            ? (newA.diff(oldA).affectedKeys().hasOnly(['currentLot', 'revealedKeys', 'updatedAt'])
+                && newA.revealedKeys == oldA.revealedKeys.concat([lot.sealedKey])
+                && next.phase == 'revealed'
+                && existsAfter(/databases/$(database)/documents/auctions/$(auctionId)/sealedBids/$(lot.sealedKey + '_' + other)))
+            : (newA.diff(oldA).affectedKeys().hasOnly(['currentLot', 'updatedAt'])
+                && next.phase == 'bidding')
+        );
+    }
+
+    function validCaptainAction(auctionId, oldA, newA, team) {
+      return oldA.mode == 'open'
+        ? (newA.currentLot.passed[team] ? validOpenPassUpdate(oldA, newA, team) : validOpenBidUpdate(oldA, newA, team))
+        : (oldA.mode == 'sealed' && validSealedSubmitUpdate(auctionId, oldA, newA, team));
+    }
+
+    function validCaptainAuctionUpdate(auctionId) {
+      let oldA = resource.data;
+      let newA = request.resource.data;
+      return hasLink()
+        && oldA.status == 'live'
+        && oldA.currentLot != null
+        && oldA.currentLot.phase == 'bidding'
+        && newA.currentLot != null
+        && newA.updatedAt is number
+        && validCaptainForLinkedPlayer(auctionId, oldA, newA, linkedPlayerId());
+    }
+
+    function validCaptainForLinkedPlayer(auctionId, oldA, newA, me) {
+      return me == oldA.teams.a.captainId
+        ? validCaptainAction(auctionId, oldA, newA, 'a')
+        : (me == oldA.teams.b.captainId && validCaptainAction(auctionId, oldA, newA, 'b'));
+    }
+
+    // Even an admin (who may also be a playing captain) cannot forge a sealed reveal or expose
+    // unrevealed sealed keys before both captains have submitted.
+    function validAdminAuctionUpdate() {
+      let oldA = resource.data;
+      let newA = request.resource.data;
+      let unchangedReveal = newA.revealedKeys == oldA.revealedKeys;
+      let safePhase = newA.currentLot == null
+        || newA.currentLot.phase != 'revealed'
+        || (oldA.currentLot != null && oldA.currentLot.phase == 'revealed' && newA.currentLot.sealedKey == oldA.currentLot.sealedKey);
+      return unchangedReveal && safePhase;
+    }
+
+    function isSealedBidReadableFor(a, bidId) {
+      let revealed = bidId.size() > 2 && bidId[0 : bidId.size() - 2] in a.revealedKeys;
+      let activeBidding = a.currentLot != null && a.currentLot.phase == 'bidding';
+      let ownA = activeBidding && bidId == a.currentLot.sealedKey + '_a' && isAuctionCaptain(a, 'a');
+      let ownB = activeBidding && bidId == a.currentLot.sealedKey + '_b' && isAuctionCaptain(a, 'b');
+      return revealed || ownA || ownB;
+    }
+
+    function isSealedBidReadable(auctionId, bidId) {
+      let path = /databases/$(database)/documents/auctions/$(auctionId);
+      return exists(path) && isSealedBidReadableFor(get(path).data, bidId);
+    }
+
+    function validCaptainSealedBid(auctionId, bidId, d) {
+      let path = /databases/$(database)/documents/auctions/$(auctionId);
+      let a = get(path).data;
+      let afterA = getAfter(path).data;
+      return a.status == 'live' && a.mode == 'sealed'
+        && a.currentLot != null && a.currentLot.phase == 'bidding'
+        && bidId == a.currentLot.sealedKey + '_' + d.team
+        && d.lotId == a.currentLot.id && d.subRound == a.currentLot.subRound
+        && isAuctionCaptain(a, d.team)
+        && !a.currentLot.sealedSubmitted[d.team]
+        && afterA.currentLot.sealedSubmitted[d.team] == true
+        && (d.amount == null || (d.amount is int && d.amount >= a.currentLot.minBid && d.amount <= auctionMaxAllowed(a, d.team)));
+    }
+
+    function validAdminFullTeamPass(auctionId, bidId, d) {
+      let path = /databases/$(database)/documents/auctions/$(auctionId);
+      let afterA = getAfter(path).data;
+      return afterA.mode == 'sealed'
+        && afterA.currentLot != null
+        && bidId == afterA.currentLot.sealedKey + '_' + d.team
+        && d.lotId == afterA.currentLot.id && d.subRound == afterA.currentLot.subRound
+        && afterA.teams[d.team].picks.size() >= afterA.targetPicks
+        && afterA.currentLot.sealedSubmitted[d.team] == true;
+    }
+
+    function validSealedBidCreate(auctionId, bidId) {
+      let d = request.resource.data;
+      let path = /databases/$(database)/documents/auctions/$(auctionId);
+      let validShape = d.keys().hasOnly(['lotId', 'subRound', 'team', 'amount', 'at'])
+        && d.team in ['a', 'b']
+        && d.lotId is string
+        && d.subRound is int && d.subRound >= 1
+        && d.at is number;
+      return validShape && (
+        (exists(path) && validCaptainSealedBid(auctionId, bidId, d))
+        || (isAdmin() && d.amount == null && existsAfter(path) && validAdminFullTeamPass(auctionId, bidId, d))
+      );
+    }
+
+    match /auctions/{auctionId} {
+      allow read: if true;
+      allow create, delete: if isAdmin();
+      allow update: if (isAdmin() && validAdminAuctionUpdate()) || validCaptainAuctionUpdate(auctionId);
+
+      match /sealedBids/{bidId} {
+        allow get: if isSealedBidReadable(auctionId, bidId);
+        // Never allow listing sealed bids while an auction is live or paused.
+        allow list: if isAdmin() && (
+          !exists(/databases/$(database)/documents/auctions/$(auctionId))
+          || get(/databases/$(database)/documents/auctions/$(auctionId)).data.status == 'finalized'
+        );
+        allow create: if validSealedBidCreate(auctionId, bidId);
+        allow update: if false;
+        allow delete: if isAdmin();
+      }
+    }
+
     match /meta/{docId} {
       allow read: if true;
       allow write: if isAdmin();

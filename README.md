@@ -44,6 +44,13 @@ Runs for free on **Vercel (Hobby)** with **Firebase Firestore + Auth (Spark plan
   A1 & A3 vs B1 & B3, then whoever has played least; singles are A1 vs B1, A2 vs B2… mixed in so as few players as
   possible play twice in a row. You see the list before anything is saved, and can add it after the current matches or
   replace the ones not played yet.
+- **Player auction (tournaments).** Before matches are scheduled, admins can draft Team A and Team B via a live auction
+  instead of picking teams manually. Two playing captains join their own teams for free and bid from their linked Google
+  accounts while everyone else watches live. Admins choose **Open ascending** (quick increments or custom amounts; passing
+  sells immediately to the leader) or **Sealed bid** (strictly private until both captains lock in, then auto-revealed,
+  with instant tie-breaker re-bids), configurable purses, optional per-player base prices, automatic max-bid reserve
+  protection for equal squads, re-auction rounds for unsold players, undo/pause/cancel controls, and odd-player assignment
+  to either team or both before saving teams to the tournament.
 - **Play.** Sessions and tournaments in one list (live first, then coming up, then newest). **New** asks Session or
   Tournament.
 - **Roles.** Anyone with the link can view. **Admins** (Google sign-in) run sessions and manage players.
@@ -208,13 +215,14 @@ already forwards `/__/auth/…` to Firebase (see `vercel.json`); to use it:
 
 ```
 src/lib/engine/      Pure logic: stats, report, takeaways, scheduler, scoring, rally stats, ratings, seasons,
-                     milestones, insights, tournament matches (+ tests, fixtures from the PDFs)
-src/lib/data/        Firebase listeners (DataProvider, AuthProvider, useSession) and all writes (mutations/, by area)
-src/components/      UI: session (court, matches, report tabs), scorer, report (web + PDF), stats, tournament, ui primitives
+                     milestones, insights, tournament matches, player auction (+ tests, fixtures from the PDFs)
+src/lib/data/        Firebase listeners (DataProvider, AuthProvider, useSession, useAuction) and all writes (mutations/, by area)
+src/components/      UI: session (court, matches, report tabs), scorer, report (web + PDF), stats, tournament, auction, ui primitives
 src/pages/           Home, Play (sessions + tournaments), New session, Session, session and tournament match pages
-                     (live scorer / summary), Tournament, Leaderboard, Players, Player, Me, Admin
+                     (live scorer / summary), Tournament, TournamentAuction, Leaderboard, Players, Player, Me, Admin
 firestore.rules      Public read; admins write everything, linked players only their own profile and RSVP,
-                     signed-in people only their own "This is me" request
+                     signed-in people only their own "This is me" request, linked captains only their own live auction bids
+                     (with private sealed bids locked until both captains submit)
 scripts/backup/      The nightly backup (run by GitHub Actions)
 .github/workflows/   Checks on every push and pull request; the nightly backup
 ```

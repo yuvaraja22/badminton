@@ -7,6 +7,7 @@ export interface MenuItem {
   onClick: () => void;
   icon?: ReactNode;
   danger?: boolean;
+  disabled?: boolean;
   /** Shows a check mark (for choices like the theme). */
   checked?: boolean;
 }
@@ -59,12 +60,14 @@ export function Menu({
               key={it.label}
               type="button"
               role="menuitem"
+              disabled={it.disabled}
               onClick={() => {
+                if (it.disabled) return;
                 setOpen(false);
                 it.onClick();
               }}
               className={cn(
-                'flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium hover:bg-surface-2',
+                'flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent',
                 it.danger && 'text-bad',
               )}
             >

@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
-import { ChevronLeft, ChevronRight, CircleStop, Download, FileText, Link2, MoreVertical, Pencil, RotateCcw, Share2, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, CircleStop, Download, FileText, Gavel, Link2, MoreVertical, Pencil, RotateCcw, Share2, Trash2 } from 'lucide-react';
 import { useAuth, useData } from '../lib/data/context';
 import { deleteTournament, updateTournament } from '../lib/data/mutations';
+import { useAuction } from '../lib/data/useAuction';
 import { liveMatch, resultLine, teamScore } from '../lib/engine/tournament';
 import { longDate, matchCode } from '../lib/format';
 import { shareLink, type ShareMessage } from '../lib/share';
@@ -51,14 +52,15 @@ function DetailsForm({ t, onDone }: { t: Tournament; onDone: () => void }) {
 export default function TournamentPage() {
   const { id } = useParams();
   const { tournaments, nameOf } = useData();
-  const { isAdmin } = useAuth();
+  const { isAdmin, playerId } = useAuth();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [dialog, setDialog] = useState<'details' | 'finish' | 'delete' | null>(null);
   const [busy, setBusy] = useState<'share' | 'download' | null>(null);
+  const t = tournaments?.find((x) => x.id === id);
+  const { auction } = useAuction(id, Boolean(t && t.status !== 'completed'));
 
   if (tournaments === null) return <Spinner />;
-  const t = tournaments.find((x) => x.id === id);
   if (!t) {
     return (
       <Empty title="Tournament not found">
@@ -69,6 +71,11 @@ export default function TournamentPage() {
       </Empty>
     );
   }
+
+  const activeAuction = auction && (auction.status === 'live' || auction.status === 'paused') ? auction : null;
+  const isAuctionCaptain = Boolean(
+    activeAuction && playerId && (playerId === activeAuction.teams.a.captainId || playerId === activeAuction.teams.b.captainId),
+  );
 
   const tabs: { value: Tab; label: string }[] = [
     { value: 'schedule', label: 'Schedule' },
@@ -144,6 +151,28 @@ export default function TournamentPage() {
 
       <TeamScoreBar t={t} className="mb-3" />
 
+      {activeAuction && (
+        <Link to={`/tournaments/${t.id}/auction`} className="mb-3 block">
+          <Card className="flex items-center gap-3 border-accent/40 px-4 py-3 transition hover:-translate-y-0.5">
+            <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-accent px-2.5 py-1 text-xs font-bold tracking-wide text-accent-ink uppercase">
+              <LiveDot /> {activeAuction.status === 'paused' ? 'Paused' : 'Auction'}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-bold">
+                {isAuctionCaptain ? 'You’re a team captain — tap to place bids' : 'Player auction in progress'}
+              </span>
+              <span className="block truncate text-xs text-muted">
+                {activeAuction.currentLot
+                  ? `On the block: ${nameOf(activeAuction.currentLot.playerId)}`
+                  : `${activeAuction.sales.length} of ${activeAuction.targetPicks * 2} drafted · ${activeAuction.mode === 'sealed' ? 'Sealed bids' : 'Open bidding'}`}
+              </span>
+            </span>
+            <Gavel size={18} className="shrink-0 text-primary-text" />
+            <ChevronRight size={18} className="shrink-0 text-muted" />
+          </Card>
+        </Link>
+      )}
+
       {live && (
         <Link to={`/tournaments/${t.id}/matches/${live.id}`} className="mb-3 block">
           <Card className="flex items-center gap-3 border-accent/40 px-4 py-3 transition hover:-translate-y-0.5">
@@ -165,7 +194,7 @@ export default function TournamentPage() {
       <Segmented value={tab} onChange={(v) => setParams({ tab: v }, { replace: true })} options={tabs} className="mb-4" />
 
       {tab === 'schedule' && <ScheduleTab t={t} isAdmin={isAdmin} />}
-      {tab === 'teams' && <TeamsTab key={t.id} t={t} isAdmin={isAdmin} />}
+      {tab === 'teams' && <TeamsTab key={t.id} t={t} isAdmin={isAdmin} auctionActive={Boolean(activeAuction)} />}
       {tab === 'results' && <ResultsTab t={t} />}
 
       <Dialog open={dialog === 'details'} onClose={() => setDialog(null)} title="Tournament details">

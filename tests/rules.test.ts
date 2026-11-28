@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, it } from 'vitest';
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 
 let env: RulesTestEnvironment;
 
@@ -177,5 +177,285 @@ describe('firestore.rules', () => {
     await assertSucceeds(updateDoc(doc(admin(), 'tournaments/t1'), point));
     await assertSucceeds(setDoc(doc(admin(), 'tournaments/t2'), { name: 'Next one', status: 'upcoming', matches: {} }));
     await assertSucceeds(deleteDoc(doc(admin(), 'tournaments/t2')));
+  });
+
+  it('enforces captain-only bidding, reserve bounds, paused guards, and pass-to-sell in open auctions', async () => {
+    const anu = () => env.authenticatedContext('anu', { email: 'anu@example.com', email_verified: true }).firestore();
+    const unverifiedCap = () => env.authenticatedContext('badvik', { email: 'vikram@example.com', email_verified: false }).firestore();
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'links/anu@example.com'), { playerId: 'p2' });
+    });
+
+    const makeLot = (overrides: Record<string, unknown> = {}) => ({
+      id: 'r1_lot_1',
+      playerId: 'p3',
+      basePrice: 50,
+      phase: 'bidding',
+      subRound: 1,
+      sealedKey: 'r1_lot_1_s1',
+      currentBid: null as number | null,
+      highestBidder: null as 'a' | 'b' | null,
+      bids: [] as { team: 'a' | 'b'; amount: number; at: number }[],
+      passed: { a: false, b: false },
+      minBid: 50,
+      sealedSubmitted: { a: false, b: false },
+      winner: null as 'a' | 'b' | null,
+      finalAmount: null as number | null,
+      settledBy: null as 'bid' | 'coin' | 'award' | null,
+      tiedAt: null as number | null,
+      ...overrides,
+    });
+
+    const baseLot = makeLot();
+    const openAuction = {
+      tournamentId: 't1',
+      runId: 'r1',
+      status: 'live',
+      mode: 'open',
+      order: 'rating',
+      defaultBasePrice: 50,
+      minBasePrice: 50,
+      minIncrement: 10,
+      targetPicks: 2,
+      round: 1,
+      lotSeq: 1,
+      teams: {
+        a: { name: 'Blue', color: 'blue', captainId: 'p1', startPurse: 300, purse: 300, picks: [] as string[] },
+        b: { name: 'Orange', color: 'orange', captainId: 'p2', startPurse: 300, purse: 300, picks: [] as string[] },
+      },
+      basePrices: { p3: 50, p4: 50, p5: 50, p6: 50 },
+      queue: ['p4', 'p5', 'p6'],
+      unsold: [] as string[],
+      sales: [] as { playerId: string; team: 'a' | 'b'; amount: number; round: number; at: number }[],
+      commonPlayers: [] as string[],
+      revealedKeys: [] as string[],
+      currentLot: baseLot,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    // Only admins can create an auction; anyone can watch live.
+    await assertFails(setDoc(doc(vikram(), 'auctions/open1'), openAuction));
+    await assertSucceeds(setDoc(doc(admin(), 'auctions/open1'), openAuction));
+    await assertSucceeds(getDoc(doc(anon(), 'auctions/open1')));
+
+    // Non-captain & unverified captain cannot bid; captain cannot violate base price, reserve (max 250), or inject extra keys.
+    const bidA50 = makeLot({ currentBid: 50, highestBidder: 'a', bids: [{ team: 'a', amount: 50, at: 2 }] });
+    await assertFails(updateDoc(doc(viewer(), 'auctions/open1'), { currentLot: bidA50, updatedAt: 2 }));
+    await assertFails(updateDoc(doc(unverifiedCap(), 'auctions/open1'), { currentLot: bidA50, updatedAt: 2 }));
+    await assertFails(updateDoc(doc(vikram(), 'auctions/open1'), { currentLot: makeLot({ currentBid: 40, highestBidder: 'a', bids: [{ team: 'a', amount: 40, at: 2 }] }), updatedAt: 2 }));
+    await assertFails(updateDoc(doc(vikram(), 'auctions/open1'), { currentLot: makeLot({ currentBid: 260, highestBidder: 'a', bids: [{ team: 'a', amount: 260, at: 2 }] }), updatedAt: 2 }));
+    await assertFails(updateDoc(doc(vikram(), 'auctions/open1'), { currentLot: { ...bidA50, hacked: true }, updatedAt: 2 }));
+    // Captain A cannot spoof a bid as Team B.
+    await assertFails(updateDoc(doc(vikram(), 'auctions/open1'), { currentLot: makeLot({ currentBid: 50, highestBidder: 'b', bids: [{ team: 'b', amount: 50, at: 2 }] }), updatedAt: 2 }));
+
+    // Paused auction blocks captain bids and passes.
+    await assertSucceeds(updateDoc(doc(admin(), 'auctions/open1'), { status: 'paused', updatedAt: 1 }));
+    await assertFails(updateDoc(doc(vikram(), 'auctions/open1'), { currentLot: bidA50, updatedAt: 2 }));
+    await assertFails(updateDoc(doc(vikram(), 'auctions/open1'), { currentLot: makeLot({ passed: { a: true, b: false } }), updatedAt: 2 }));
+    await assertSucceeds(updateDoc(doc(admin(), 'auctions/open1'), { status: 'live', updatedAt: 2 }));
+
+    // Captain A opens at 50; cannot outbid themselves or pass while leading; Captain B must raise by >= minIncrement (10).
+    await assertSucceeds(updateDoc(doc(vikram(), 'auctions/open1'), { currentLot: bidA50, updatedAt: 2 }));
+    await assertFails(updateDoc(doc(vikram(), 'auctions/open1'), { currentLot: { ...bidA50, passed: { a: true, b: false } }, updatedAt: 3 }));
+    await assertFails(updateDoc(doc(vikram(), 'auctions/open1'), { currentLot: { ...bidA50, currentBid: 60, highestBidder: 'a', bids: [...bidA50.bids, { team: 'a', amount: 60, at: 3 }] }, updatedAt: 3 }));
+    await assertFails(updateDoc(doc(anu(), 'auctions/open1'), { currentLot: { ...bidA50, currentBid: 55, highestBidder: 'b', bids: [...bidA50.bids, { team: 'b', amount: 55, at: 3 }] }, updatedAt: 3 }));
+
+    // Captain B raises to 100.
+    const bidB100 = { ...bidA50, currentBid: 100, highestBidder: 'b' as const, bids: [...bidA50.bids, { team: 'b' as const, amount: 100, at: 3 }] };
+    await assertSucceeds(updateDoc(doc(anu(), 'auctions/open1'), { currentLot: bidB100, updatedAt: 3 }));
+
+    // Captain A passes -> instantly sells to Team B for 100.
+    await assertSucceeds(
+      updateDoc(doc(vikram(), 'auctions/open1'), {
+        currentLot: { ...bidB100, passed: { a: true, b: false }, phase: 'sold', winner: 'b', finalAmount: 100, settledBy: 'bid' },
+        teams: {
+          a: openAuction.teams.a,
+          b: { ...openAuction.teams.b, purse: 200, picks: ['p3'] },
+        },
+        sales: [{ playerId: 'p3', team: 'b', amount: 100, round: 1, at: 4 }],
+        updatedAt: 4,
+      }),
+    );
+
+    // Once sold, captains cannot keep mutating the auction.
+    await assertFails(updateDoc(doc(anu(), 'auctions/open1'), { queue: [], updatedAt: 5 }));
+
+    // Lot 2: Captain A pre-passes -> Captain B passes -> instant unsold.
+    const lot2 = makeLot({ id: 'r1_lot_2', playerId: 'p4', sealedKey: 'r1_lot_2_s1' });
+    await assertSucceeds(updateDoc(doc(admin(), 'auctions/open1'), { currentLot: lot2, queue: ['p5', 'p6'], lotSeq: 2, updatedAt: 6 }));
+    const lot2PassA = { ...lot2, passed: { a: true, b: false } };
+    await assertSucceeds(updateDoc(doc(vikram(), 'auctions/open1'), { currentLot: lot2PassA, updatedAt: 7 }));
+    // Captain A cannot bid after passing.
+    await assertFails(updateDoc(doc(vikram(), 'auctions/open1'), { currentLot: { ...lot2PassA, currentBid: 50, highestBidder: 'a', bids: [{ team: 'a', amount: 50, at: 8 }] }, updatedAt: 8 }));
+    await assertSucceeds(
+      updateDoc(doc(anu(), 'auctions/open1'), {
+        currentLot: { ...lot2PassA, passed: { a: true, b: true }, phase: 'unsold' },
+        unsold: ['p4'],
+        updatedAt: 8,
+      }),
+    );
+
+    // Lot 3: Captain A pre-passes -> Captain B bids basePrice -> instant win!
+    const lot3 = makeLot({ id: 'r1_lot_3', playerId: 'p5', sealedKey: 'r1_lot_3_s1' });
+    await assertSucceeds(updateDoc(doc(admin(), 'auctions/open1'), { currentLot: lot3, queue: ['p6'], lotSeq: 3, updatedAt: 9 }));
+    const lot3PassA = { ...lot3, passed: { a: true, b: false } };
+    await assertSucceeds(updateDoc(doc(vikram(), 'auctions/open1'), { currentLot: lot3PassA, updatedAt: 10 }));
+    await assertSucceeds(
+      updateDoc(doc(anu(), 'auctions/open1'), {
+        currentLot: { ...lot3PassA, currentBid: 50, highestBidder: 'b', bids: [{ team: 'b', amount: 50, at: 11 }], phase: 'sold', winner: 'b', finalAmount: 50, settledBy: 'bid' },
+        teams: {
+          a: openAuction.teams.a,
+          b: { ...openAuction.teams.b, purse: 150, picks: ['p3', 'p5'] },
+        },
+        sales: [
+          { playerId: 'p3', team: 'b', amount: 100, round: 1, at: 4 },
+          { playerId: 'p5', team: 'b', amount: 50, round: 1, at: 11 },
+        ],
+        updatedAt: 11,
+      }),
+    );
+  });
+
+  it('keeps sealed bids strictly secret (even from admins and after lot restarts) until both captains submit', async () => {
+    const anu = () => env.authenticatedContext('anu', { email: 'anu@example.com', email_verified: true }).firestore();
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'links/anu@example.com'), { playerId: 'p2' });
+    });
+
+    const sealedLot = {
+      id: 'r1_lot_1',
+      playerId: 'p3',
+      basePrice: 50,
+      phase: 'bidding',
+      subRound: 1,
+      sealedKey: 'r1_lot_1_s1',
+      currentBid: null,
+      highestBidder: null,
+      bids: [],
+      passed: { a: false, b: false },
+      minBid: 50,
+      sealedSubmitted: { a: false, b: false },
+      winner: null,
+      finalAmount: null,
+      settledBy: null,
+      tiedAt: null,
+    };
+    const sealedAuction = {
+      tournamentId: 't1',
+      runId: 'r1',
+      status: 'live',
+      mode: 'sealed',
+      order: 'rating',
+      defaultBasePrice: 50,
+      minBasePrice: 50,
+      minIncrement: 10,
+      targetPicks: 2,
+      round: 1,
+      lotSeq: 1,
+      teams: {
+        a: { name: 'Blue', color: 'blue', captainId: 'p1', startPurse: 300, purse: 300, picks: [] as string[] },
+        b: { name: 'Orange', color: 'orange', captainId: 'p2', startPurse: 300, purse: 300, picks: [] as string[] },
+      },
+      basePrices: { p3: 50, p4: 50, p5: 50, p6: 50 },
+      queue: ['p4', 'p5', 'p6'],
+      unsold: [] as string[],
+      sales: [] as unknown[],
+      commonPlayers: [] as string[],
+      revealedKeys: [] as string[],
+      currentLot: sealedLot,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    await assertSucceeds(setDoc(doc(admin(), 'auctions/sealed1'), sealedAuction));
+
+    // Captain A cannot create an orphaned sealedBid without updating auctions/sealed1 in the same transaction/batch.
+    const vDb = vikram();
+    await assertFails(setDoc(doc(vDb, 'auctions/sealed1/sealedBids/r1_lot_1_s1_a'), { lotId: 'r1_lot_1', subRound: 1, team: 'a', amount: 140, at: 10 }));
+
+    // Captain A atomically submits sealed bid 140 + sets sealedSubmitted.a = true.
+    const batchA = writeBatch(vDb);
+    batchA.set(doc(vDb, 'auctions/sealed1/sealedBids/r1_lot_1_s1_a'), { lotId: 'r1_lot_1', subRound: 1, team: 'a', amount: 140, at: 10 });
+    batchA.update(doc(vDb, 'auctions/sealed1'), {
+      currentLot: { ...sealedLot, sealedSubmitted: { a: true, b: false } },
+      updatedAt: 10,
+    });
+    await assertSucceeds(batchA.commit());
+
+    // Captain A can read own locked-in bid, cannot overwrite it.
+    await assertSucceeds(getDoc(doc(vDb, 'auctions/sealed1/sealedBids/r1_lot_1_s1_a')));
+    await assertFails(updateDoc(doc(vDb, 'auctions/sealed1/sealedBids/r1_lot_1_s1_a'), { amount: 200 }));
+
+    // Captain B, spectators, AND even admins are blocked from reading or listing Team A's bid while bidding!
+    const aDb = anu();
+    await assertFails(getDoc(doc(aDb, 'auctions/sealed1/sealedBids/r1_lot_1_s1_a')));
+    await assertFails(getDoc(doc(anon(), 'auctions/sealed1/sealedBids/r1_lot_1_s1_a')));
+    await assertFails(getDoc(doc(admin(), 'auctions/sealed1/sealedBids/r1_lot_1_s1_a')));
+    await assertFails(getDocs(collection(admin(), 'auctions/sealed1/sealedBids')));
+
+    // Even an admin CANNOT forge phase:'revealed' or append revealedKeys to peek before Captain B submits!
+    await assertFails(updateDoc(doc(admin(), 'auctions/sealed1'), { revealedKeys: ['r1_lot_1_s1'], updatedAt: 10 }));
+    await assertFails(updateDoc(doc(admin(), 'auctions/sealed1'), { 'currentLot.phase': 'revealed', updatedAt: 10 }));
+
+    // If admin restarts the lot without revealing r1_lot_1_s1, r1_lot_1_s1_a MUST STILL stay unreadable!
+    const restartedLot = { ...sealedLot, id: 'r1_lot_2', sealedKey: 'r1_lot_2_s1', sealedSubmitted: { a: false, b: false } };
+    await assertSucceeds(updateDoc(doc(admin(), 'auctions/sealed1'), { lotSeq: 2, currentLot: restartedLot, updatedAt: 11 }));
+    await assertFails(getDoc(doc(aDb, 'auctions/sealed1/sealedBids/r1_lot_1_s1_a')));
+    await assertFails(getDoc(doc(anon(), 'auctions/sealed1/sealedBids/r1_lot_1_s1_a')));
+    await assertFails(getDoc(doc(admin(), 'auctions/sealed1/sealedBids/r1_lot_1_s1_a')));
+    await assertFails(getDocs(collection(admin(), 'auctions/sealed1/sealedBids')));
+
+    // Now on restarted lot r1_lot_2_s1: Captain A submits Pass (null), Captain B submits 180 -> auto-reveals & records revealedKeys!
+    const batchA2 = writeBatch(vDb);
+    batchA2.set(doc(vDb, 'auctions/sealed1/sealedBids/r1_lot_2_s1_a'), { lotId: 'r1_lot_2', subRound: 1, team: 'a', amount: null, at: 12 });
+    batchA2.update(doc(vDb, 'auctions/sealed1'), {
+      currentLot: { ...restartedLot, sealedSubmitted: { a: true, b: false } },
+      updatedAt: 12,
+    });
+    await assertSucceeds(batchA2.commit());
+
+    const batchB2 = writeBatch(aDb);
+    batchB2.set(doc(aDb, 'auctions/sealed1/sealedBids/r1_lot_2_s1_b'), { lotId: 'r1_lot_2', subRound: 1, team: 'b', amount: 180, at: 13 });
+    batchB2.update(doc(aDb, 'auctions/sealed1'), {
+      currentLot: { ...restartedLot, sealedSubmitted: { a: true, b: true }, phase: 'revealed' },
+      revealedKeys: ['r1_lot_2_s1'],
+      updatedAt: 13,
+    });
+    await assertSucceeds(batchB2.commit());
+
+    // Now EVERYONE can read r1_lot_2_s1 bids, while unrevealed r1_lot_1_s1_a STILL remains locked!
+    await assertSucceeds(getDoc(doc(anon(), 'auctions/sealed1/sealedBids/r1_lot_2_s1_a')));
+    await assertSucceeds(getDoc(doc(anon(), 'auctions/sealed1/sealedBids/r1_lot_2_s1_b')));
+    await assertSucceeds(getDoc(doc(vDb, 'auctions/sealed1/sealedBids/r1_lot_2_s1_b')));
+    await assertSucceeds(getDoc(doc(aDb, 'auctions/sealed1/sealedBids/r1_lot_2_s1_a')));
+    await assertFails(getDoc(doc(anon(), 'auctions/sealed1/sealedBids/r1_lot_1_s1_a')));
+
+    // Admin full-team auto-pass: allowed ONLY with amount: null when team is full (non-null rejected).
+    const fullLot = { ...sealedLot, id: 'r1_lot_3', playerId: 'p4', sealedKey: 'r1_lot_3_s1', sealedSubmitted: { a: true, b: false } };
+    const adm = admin();
+    const badAdminBid = writeBatch(adm);
+    badAdminBid.set(doc(adm, 'auctions/sealed1/sealedBids/r1_lot_3_s1_a'), { lotId: 'r1_lot_3', subRound: 1, team: 'a', amount: 50, at: 14 });
+    badAdminBid.update(doc(adm, 'auctions/sealed1'), {
+      lotSeq: 3,
+      teams: { a: { ...sealedAuction.teams.a, picks: ['p3', 'p5'] }, b: sealedAuction.teams.b },
+      currentLot: fullLot,
+      updatedAt: 14,
+    });
+    await assertFails(badAdminBid.commit());
+
+    const goodAdminPass = writeBatch(adm);
+    goodAdminPass.set(doc(adm, 'auctions/sealed1/sealedBids/r1_lot_3_s1_a'), { lotId: 'r1_lot_3', subRound: 1, team: 'a', amount: null, at: 15 });
+    goodAdminPass.update(doc(adm, 'auctions/sealed1'), {
+      lotSeq: 3,
+      teams: { a: { ...sealedAuction.teams.a, picks: ['p3', 'p5'] }, b: sealedAuction.teams.b },
+      currentLot: fullLot,
+      updatedAt: 15,
+    });
+    await assertSucceeds(goodAdminPass.commit());
+
+    // Admin can only list sealedBids for cleanup after finalizing or deleting the auction.
+    await assertFails(getDocs(collection(adm, 'auctions/sealed1/sealedBids')));
+    await assertSucceeds(updateDoc(doc(adm, 'auctions/sealed1'), { status: 'finalized', currentLot: null, updatedAt: 16 }));
+    await assertSucceeds(getDocs(collection(adm, 'auctions/sealed1/sealedBids')));
   });
 });

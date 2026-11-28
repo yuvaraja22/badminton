@@ -2,13 +2,19 @@ import type { DocumentData } from 'firebase/firestore';
 import type {
   AppConfig,
   Attendee,
+  Auction,
+  AuctionSale,
+  AuctionTeamState,
+  CurrentLot,
   EditEntry,
   HistorySession,
   LinkClaim,
   Match,
+  OpenBidEntry,
   PlannedSession,
   Player,
   ScorerInfo,
+  SealedBidDoc,
   ServeSide,
   Session,
   TeamColor,
@@ -259,4 +265,105 @@ export function sessionData(s: Session): Omit<Session, 'id'> {
   const { id: _id, ...rest } = s;
   void _id;
   return rest;
+}
+
+const teamKey = (v: unknown): TeamKey | null => (v === 'a' || v === 'b' ? v : null);
+
+function toAuctionTeam(d: DocumentData | undefined, key: TeamKey): AuctionTeamState {
+  const startPurse = Math.max(0, Math.round(num(d?.startPurse, 1000)));
+  return {
+    name: typeof d?.name === 'string' && d.name.trim() ? d.name : null,
+    color: TEAM_COLOR_KEYS.includes(d?.color as TeamColor) ? (d!.color as TeamColor) : DEFAULT_TEAM_COLORS[key],
+    captainId: typeof d?.captainId === 'string' ? d.captainId : '',
+    startPurse,
+    purse: Math.max(0, Math.round(num(d?.purse, startPurse))),
+    picks: ids(d?.picks),
+  };
+}
+
+function toCurrentLot(d: DocumentData | null | undefined): CurrentLot | null {
+  if (!d || typeof d.playerId !== 'string' || !d.playerId) return null;
+  const bids: OpenBidEntry[] = Array.isArray(d.bids)
+    ? d.bids
+        .filter((b): b is DocumentData => (b?.team === 'a' || b?.team === 'b') && typeof b?.amount === 'number')
+        .map((b) => ({ team: b.team as TeamKey, amount: Math.round(b.amount), at: num(b.at, 0) }))
+    : [];
+  const id = typeof d.id === 'string' && d.id ? d.id : 'lot_1';
+  const subRound = Math.max(1, Math.round(num(d.subRound, 1)));
+  const basePrice = Math.max(0, Math.round(num(d.basePrice, 0)));
+  const phase = d.phase === 'revealed' || d.phase === 'sold' || d.phase === 'unsold' ? d.phase : 'bidding';
+  return {
+    id,
+    playerId: d.playerId,
+    basePrice,
+    phase,
+    subRound,
+    sealedKey: typeof d.sealedKey === 'string' && d.sealedKey ? d.sealedKey : `${id}_s${subRound}`,
+    currentBid: typeof d.currentBid === 'number' && Number.isFinite(d.currentBid) ? Math.round(d.currentBid) : null,
+    highestBidder: teamKey(d.highestBidder),
+    bids,
+    passed: { a: d.passed?.a === true, b: d.passed?.b === true },
+    minBid: Math.max(0, Math.round(num(d.minBid, basePrice))),
+    sealedSubmitted: { a: d.sealedSubmitted?.a === true, b: d.sealedSubmitted?.b === true },
+    winner: teamKey(d.winner),
+    finalAmount: typeof d.finalAmount === 'number' && Number.isFinite(d.finalAmount) ? Math.round(d.finalAmount) : null,
+    settledBy: d.settledBy === 'bid' || d.settledBy === 'coin' || d.settledBy === 'award' ? d.settledBy : null,
+    tiedAt: typeof d.tiedAt === 'number' && Number.isFinite(d.tiedAt) ? Math.round(d.tiedAt) : null,
+  };
+}
+
+export function toAuction(id: string, d: DocumentData): Auction {
+  const defaultBasePrice = Math.max(0, Math.round(num(d.defaultBasePrice, 50)));
+  const basePrices: Record<string, number> = {};
+  for (const [pid, v] of Object.entries((d.basePrices ?? {}) as Record<string, unknown>)) {
+    basePrices[pid] = Math.max(0, Math.round(num(v, defaultBasePrice)));
+  }
+  const sales: AuctionSale[] = Array.isArray(d.sales)
+    ? d.sales
+        .filter((s): s is DocumentData => typeof s?.playerId === 'string' && (s?.team === 'a' || s?.team === 'b') && typeof s?.amount === 'number')
+        .map((s) => ({
+          playerId: s.playerId,
+          team: s.team as TeamKey,
+          amount: Math.round(s.amount),
+          round: Math.max(1, Math.round(num(s.round, 1))),
+          at: num(s.at, 0),
+        }))
+    : [];
+  const createdAt = num(d.createdAt, 0);
+  return {
+    id,
+    tournamentId: typeof d.tournamentId === 'string' && d.tournamentId ? d.tournamentId : id,
+    runId: typeof d.runId === 'string' && d.runId ? d.runId : `r${createdAt}`,
+    status: d.status === 'paused' || d.status === 'finalized' ? d.status : 'live',
+    mode: d.mode === 'sealed' ? 'sealed' : 'open',
+    order: d.order === 'rating' || d.order === 'manual' ? d.order : 'random',
+    defaultBasePrice,
+    minBasePrice: Math.max(0, Math.round(num(d.minBasePrice, defaultBasePrice))),
+    minIncrement: Math.max(1, Math.round(num(d.minIncrement, 10))),
+    targetPicks: Math.max(1, Math.round(num(d.targetPicks, 1))),
+    round: Math.max(1, Math.round(num(d.round, 1))),
+    lotSeq: Math.max(0, Math.round(num(d.lotSeq, 0))),
+    teams: { a: toAuctionTeam(d.teams?.a, 'a'), b: toAuctionTeam(d.teams?.b, 'b') },
+    basePrices,
+    queue: ids(d.queue),
+    unsold: ids(d.unsold),
+    sales,
+    commonPlayers: ids(d.commonPlayers),
+    revealedKeys: ids(d.revealedKeys),
+    currentLot: toCurrentLot(d.currentLot),
+    createdAt,
+    updatedAt: num(d.updatedAt, 0),
+  };
+}
+
+export function toSealedBid(d: DocumentData): SealedBidDoc | null {
+  const team = teamKey(d.team);
+  if (!team || typeof d.lotId !== 'string') return null;
+  return {
+    lotId: d.lotId,
+    subRound: Math.max(1, Math.round(num(d.subRound, 1))),
+    team,
+    amount: typeof d.amount === 'number' && Number.isFinite(d.amount) ? Math.round(d.amount) : null,
+    at: num(d.at, 0),
+  };
 }

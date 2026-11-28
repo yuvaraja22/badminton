@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { Check, Pencil, UserPlus } from 'lucide-react';
+import { Check, Gavel, Pencil, UserPlus } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { useData } from '../../lib/data/context';
 import { createPlayer, saveTeams } from '../../lib/data/mutations';
@@ -234,35 +234,72 @@ function TeamList({ t, team }: { t: Tournament; team: TeamKey }) {
   );
 }
 
-export function TeamsTab({ t, isAdmin }: { t: Tournament; isAdmin: boolean }) {
+function AuctionCallout({ t, active }: { t: Tournament; active: boolean }) {
+  return (
+    <Card className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+      <div className="min-w-0">
+        <p className="font-bold">{active ? 'Player auction in progress' : 'Draft teams via player auction'}</p>
+        <p className="text-xs text-muted">
+          {active
+            ? 'Jump back into the live auction room to finish drafting.'
+            : 'Let two playing captains bid live (open or sealed) to build Team A and Team B.'}
+        </p>
+      </div>
+      <Link to={`/tournaments/${t.id}/auction`}>
+        <Button size="sm" variant={active ? 'accent' : 'secondary'}>
+          <Gavel size={15} /> {active ? 'Open auction' : 'Start auction'}
+        </Button>
+      </Link>
+    </Card>
+  );
+}
+
+export function TeamsTab({ t, isAdmin, auctionActive = false }: { t: Tournament; isAdmin: boolean; auctionActive?: boolean }) {
   const [, setParams] = useSearchParams();
   const first = !t.teams.a.players.length && !t.teams.b.players.length;
-  const [editing, setEditing] = useState(first);
+  // Separate explicit user-triggered editing from initial empty-team setup so finalizing an auction
+  // in another tab automatically switches to the saved read-only team lists.
+  const [manualEdit, setManualEdit] = useState(false);
+  const editing = !auctionActive && (first || manualEdit);
+  const canAuction = isAdmin && t.status !== 'completed' && (auctionActive || tournamentMatches(t).length === 0);
 
   if (isAdmin && editing) {
     return (
-      <TeamsForm
-        t={t}
-        first={first}
-        onCancel={() => setEditing(false)}
-        onSaved={() => {
-          setEditing(false);
-          // Next step after the first save: the matches.
-          if (first) setParams({ tab: 'schedule' }, { replace: true });
-        }}
-      />
+      <div className="space-y-4">
+        {canAuction && <AuctionCallout t={t} active={auctionActive} />}
+        <TeamsForm
+          t={t}
+          first={first}
+          onCancel={() => setManualEdit(false)}
+          onSaved={() => {
+            setManualEdit(false);
+            // Next step after the first save: the matches.
+            if (first) setParams({ tab: 'schedule' }, { replace: true });
+          }}
+        />
+      </div>
     );
   }
   return (
     <div className="space-y-4">
+      {isAdmin && auctionActive && <AuctionCallout t={t} active />}
       <div className="grid gap-4 sm:grid-cols-2">
         <TeamList t={t} team="a" />
         <TeamList t={t} team="b" />
       </div>
-      {isAdmin && (
-        <Button variant="secondary" block onClick={() => setEditing(true)}>
-          <Pencil size={16} /> Edit teams
-        </Button>
+      {isAdmin && !auctionActive && (
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" className="flex-1" onClick={() => setManualEdit(true)}>
+            <Pencil size={16} /> Edit teams
+          </Button>
+          {canAuction && (
+            <Link to={`/tournaments/${t.id}/auction`} className="flex-1">
+              <Button variant="secondary" block>
+                <Gavel size={16} /> Auction teams
+              </Button>
+            </Link>
+          )}
+        </div>
       )}
     </div>
   );

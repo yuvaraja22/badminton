@@ -276,6 +276,116 @@ export interface Tournament {
   updatedAt?: number;
 }
 
+// ---------------------------------------------------------------- player auction
+
+export type AuctionMode = 'open' | 'sealed';
+export type AuctionOrder = 'random' | 'rating' | 'manual';
+export type AuctionStatus = 'live' | 'paused' | 'finalized';
+
+export interface AuctionTeamState {
+  name: string | null;
+  color: TeamColor;
+  /** Playing captain (placed on the team for free before bidding starts). */
+  captainId: PlayerId;
+  startPurse: number;
+  purse: number;
+  /** Players bought in the auction (captain is separate). */
+  picks: PlayerId[];
+}
+
+export interface OpenBidEntry {
+  team: TeamKey;
+  amount: number;
+  at: number;
+}
+
+export interface AuctionSale {
+  playerId: PlayerId;
+  team: TeamKey;
+  amount: number;
+  /** Pass number (1 = first pass, 2+ = re-auction pass). */
+  round: number;
+  at: number;
+}
+
+export type LotPhase = 'bidding' | 'revealed' | 'sold' | 'unsold';
+export type LotSettlement = 'bid' | 'coin' | 'award';
+
+export interface CurrentLot {
+  /** Unique id per lot attempt (e.g. "r1732700000_lot_1"), so sealed bids never collide across runs or undos. */
+  id: string;
+  playerId: PlayerId;
+  basePrice: number;
+  phase: LotPhase;
+  /** Sub-round for sealed tie-breaker re-bids (starts at 1). */
+  subRound: number;
+  /** Key prefix for sealed bid docs in this sub-round: `${id}_s${subRound}`. */
+  sealedKey: string;
+  /** Open mode: highest bid so far, or null before the first bid. */
+  currentBid: number | null;
+  highestBidder: TeamKey | null;
+  bids: OpenBidEntry[];
+  /** Open mode: whether each team has tapped Pass on this lot (or started squad-full). */
+  passed: Record<TeamKey, boolean>;
+  /** Sealed mode: minimum valid bid for this sub-round. */
+  minBid: number;
+  /** Sealed mode: whether each team has locked in their bid for this sub-round. */
+  sealedSubmitted: Record<TeamKey, boolean>;
+  /** If this lot ended in a sale, who won, for how much, and how it settled. */
+  winner: TeamKey | null;
+  finalAmount: number | null;
+  settledBy: LotSettlement | null;
+  /** Set during a sealed tie-breaker to the amount both captains tied at. */
+  tiedAt: number | null;
+}
+
+/** Live player auction attached to a Team Tournament (stored at auctions/{tournamentId}). */
+export interface Auction {
+  id: string;
+  tournamentId: string;
+  /** Unique prefix per auction run so sealedBids docs never collide with prior cancelled/finalized runs. */
+  runId: string;
+  status: AuctionStatus;
+  mode: AuctionMode;
+  order: AuctionOrder;
+  defaultBasePrice: number;
+  /** Lowest base price across remaining unassigned players, kept tight for security-rule reserve checks. */
+  minBasePrice: number;
+  minIncrement: number;
+  /** Equal number of drafted players per team: floor(poolSize / 2). */
+  targetPicks: number;
+  /** Pass number (1 = main pool, 2+ = unsold re-auction pass). */
+  round: number;
+  /** Monotonic lot counter so every opened lot has a unique id. */
+  lotSeq: number;
+  teams: Record<TeamKey, AuctionTeamState>;
+  /** Base price for every player in the auction pool. */
+  basePrices: Record<PlayerId, number>;
+  /** Players remaining to go on the block in the current round. */
+  queue: PlayerId[];
+  /** Players passed by both teams in the current pass. */
+  unsold: PlayerId[];
+  /** Completed purchases in chronological order (supports undo last sale). */
+  sales: AuctionSale[];
+  /** Players marked as common ("Both teams") up front. */
+  commonPlayers: PlayerId[];
+  /** Sealed-bid keys that legitimately reached 'revealed' (drives strict read secrecy in firestore.rules). */
+  revealedKeys: string[];
+  currentLot: CurrentLot | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** Private per-captain sealed bid stored at auctions/{tournamentId}/sealedBids/{sealedKey}_{team}. */
+export interface SealedBidDoc {
+  lotId: string;
+  subRound: number;
+  team: TeamKey;
+  /** Integer bid amount (>= minBid, <= maxBid), or null when the captain chose Pass. */
+  amount: number | null;
+  at: number;
+}
+
 // ---------------------------------------------------------------- admin
 
 /** A deleted session or tournament, kept for 30 days so it can be restored. */

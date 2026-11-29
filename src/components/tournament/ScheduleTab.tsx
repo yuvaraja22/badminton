@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { ArrowDown, ArrowUp, Clock, Hash, MoreVertical, Pencil, Play, Plus, RotateCcw, Trash2, Tv, WandSparkles } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowLeftRight, ArrowUp, Clock, Hash, LayoutGrid, MoreVertical, Pencil, Play, Plus, RotateCcw, Trash2, Tv, WandSparkles } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { useData } from '../../lib/data/context';
 import {
@@ -13,23 +13,33 @@ import {
   setTournamentMatchScore,
   setTournamentMatchTime,
   startTournamentMatch,
+  type TimeShiftScope,
 } from '../../lib/data/mutations';
 import { useScorer } from '../../lib/data/useScorer';
 import {
-  addMinutes,
-  backToBack,
+  backToBackDetails,
   checkMatch,
-  liveMatch,
+  checkStartMatch,
+  courtLabel,
+  courtNumbers,
+  fillScheduleTimes,
+  freeCourts,
+  isMultiCourt,
+  liveMatchOnCourt,
+  livePlayerConflicts,
   matchPath,
   matchWinner,
   maxPointsFor,
   minutesBetween,
-  nextTime,
+  nextSlot,
   playerRecords,
   playerTeam,
   rallyGameOf,
   rulesFor,
+  scheduledOverlaps,
+  scheduleWaves,
   sideSize,
+  startConflictMessage,
   tournamentMatches,
   validFinalScore,
 } from '../../lib/engine/tournament';
@@ -49,21 +59,29 @@ import { EditHistory } from '../EditHistory';
 import { CreateMatchesForm } from './CreateMatches';
 import { TargetPicker } from './TargetPicker';
 import { ScoreFlow } from './ScoreFlow';
-import { SideNames, TeamDot } from './TeamBits';
+import { StartMatchDialog } from './StartMatchDialog';
+import { CourtPill, SideNames, TeamDot } from './TeamBits';
 
 const nextOrder = (t: Tournament) => Math.max(0, ...Object.values(t.matches).map((m) => m.order)) + 1;
 
 /** Add or edit a match: doubles or singles, each side picked from its own team (the common player is on both). */
-function MatchForm({ t, match, onDone }: { t: Tournament; match: TournamentMatch | null; onDone: () => void }) {
+function MatchForm({ t, match, defaultCourt, onDone }: { t: Tournament; match: TournamentMatch | null; defaultCourt?: number; onDone: () => void }) {
   const { nameOf } = useData();
+  const initialSlot = match ? { court: match.court, time: match.time } : nextSlot(t);
   const [kind, setKind] = useState<MatchKind>(match?.kind ?? 'doubles');
   const [a, setA] = useState<PlayerId[]>(match?.a ?? []);
   const [b, setB] = useState<PlayerId[]>(match?.b ?? []);
-  const [time, setTime] = useState(match ? (match.time ?? '') : (nextTime(t) ?? ''));
+  const [court, setCourt] = useState<number>(match ? match.court : (defaultCourt ?? initialSlot.court));
+  const [time, setTime] = useState(initialSlot.time ?? '');
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<string | null>(null);
   const n = sideSize(kind);
   const order = match?.order ?? nextOrder(t);
+  const multi = isMultiCourt(t);
+  const showCourt = multi || (match !== null && match.court > 1);
+  const activeCourts = courtNumbers(t);
+  // Keep a historical court selectable when editing a completed match after court count was reduced.
+  const courtChoices = activeCourts.includes(court) ? activeCourts : [...activeCourts, court];
 
   const pick = (team: TeamKey, id: PlayerId) => {
     const [current, set] = team === 'a' ? [a, setA] : [b, setB];
@@ -80,22 +98,58 @@ function MatchForm({ t, match, onDone }: { t: Tournament; match: TournamentMatch
   };
 
   const complete = a.length === n && b.length === n;
-  const repeat = complete ? backToBack(t, order, [...a, ...b]) : [];
-  const before = tournamentMatches(t).filter((m) => m.order < order).at(-1);
+  const players = [...a, ...b];
+  const overlaps = complete ? scheduledOverlaps(t, { id: match?.id, order, court, time: time || null, players }) : [];
+  const overlapPlayers = new Set(overlaps.flatMap((o) => o.players));
+  const b2b = complete ? backToBackDetails(t, order, players, { id: match?.id, court, time: time || null }) : { players: [], matches: [] };
+  const repeat = b2b.players.filter((id) => !overlapPlayers.has(id));
 
   const save = () => {
     const problem = checkMatch(t, kind, a, b, nameOf);
     if (problem) return setError(problem);
+    if (match?.status === 'live') {
+      const blocker = liveMatchOnCourt(t, court);
+      if (blocker && blocker.id !== match.id) {
+        return setError(`${courtLabel(t, court)} is already playing ${matchCode(blocker.order)}.`);
+      }
+      const busy = livePlayerConflicts(t, [...a, ...b], match.id);
+      if (busy.length > 0) {
+        return setError(startConflictMessage(t, { ok: false, reason: 'players_busy', conflicts: busy }, nameOf));
+      }
+    }
     const at = time || null;
     if (match) {
-      editTournamentMatch(t, match.id, { kind, a, b, time: at });
+      editTournamentMatch(t, match.id, { kind, a, b, time: at, ...(showCourt || court !== match.court ? { court } : {}) });
       return onDone();
     }
-    addTournamentMatch(t, { kind, a, b, time: at });
-    setAdded(`${matchCode(order)} added. Pick the next one, or tap Done.`);
+    addTournamentMatch(t, { kind, a, b, time: at, court: multi ? court : 1 });
+    setAdded(`${matchCode(order)}${multi ? ` (${courtLabel(t, court)})` : ''} added. Pick the next one, or tap Done.`);
     setA([]);
     setB([]);
-    if (at) setTime(addMinutes(at, t.schedule.minutes));
+    // Project the next open slot including the match just added so rapid entry stays wave-accurate.
+    const virtual: TournamentMatch = {
+      id: `__new_${order}`,
+      order,
+      court: multi ? court : 1,
+      kind,
+      a,
+      b,
+      time: at,
+      status: 'scheduled',
+      scoreA: 0,
+      scoreB: 0,
+      log: '',
+      typedPoints: 0,
+      scorer: null,
+      pointsToWin: null,
+      maxPoints: null,
+      firstServe: null,
+      startedAt: null,
+      completedAt: null,
+    };
+    const next = nextSlot({ ...t, matches: { ...t.matches, [virtual.id]: virtual } });
+    if (multi) setCourt(defaultCourt ?? next.court);
+    if (at && next.time) setTime(next.time);
   };
 
   const side = (team: TeamKey, chosen: PlayerId[], other: PlayerId[]) => (
@@ -143,12 +197,39 @@ function MatchForm({ t, match, onDone }: { t: Tournament; match: TournamentMatch
       />
       {side('a', a, b)}
       {side('b', b, a)}
-      <Field label="Time (tentative)">
-        <Input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
-      </Field>
-      {repeat.length > 0 && before && (
+      {showCourt ? (
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Court">
+            <Select value={court} onChange={(e) => setCourt(Number(e.target.value))}>
+              {courtChoices.map((c) => (
+                <option key={c} value={c}>
+                  {courtLabel(t, c)}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Time (tentative)">
+            <Input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+          </Field>
+        </div>
+      ) : (
+        <Field label="Time (tentative)">
+          <Input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+        </Field>
+      )}
+      {overlaps.length > 0 && (
         <Notice tone="warn">
-          {listJoin(repeat.map(nameOf))} also {repeat.length === 1 ? 'plays' : 'play'} {matchCode(before.order)}, right before this one.
+          {overlaps
+            .map(
+              (o) =>
+                `${listJoin(o.players.map(nameOf))} also ${o.players.length === 1 ? 'plays' : 'play'} ${matchCode(o.match.order)} (${courtLabel(t, o.match.court)})${o.match.time ? ` at ${formatTime(o.match.time)}` : ' in the same round'}.`,
+            )
+            .join(' ')}
+        </Notice>
+      )}
+      {repeat.length > 0 && b2b.matches.length > 0 && (
+        <Notice tone="warn">
+          {listJoin(repeat.map(nameOf))} also {repeat.length === 1 ? 'plays' : 'play'} {listJoin(b2b.matches.map((m) => matchCode(m.order)))}, right before this one.
         </Notice>
       )}
       {error && <Notice tone="bad">{error}</Notice>}
@@ -174,7 +255,13 @@ function MatchForm({ t, match, onDone }: { t: Tournament; match: TournamentMatch
 function TimesForm({ t, onDone }: { t: Tournament; onDone: () => void }) {
   const [start, setStart] = useState(t.schedule.start ?? '07:00');
   const [minutes, setMinutes] = useState(t.schedule.minutes || 15);
-  const count = Object.keys(t.matches).length;
+  const list = tournamentMatches(t);
+  const count = list.length;
+  const multi = isMultiCourt(t);
+  const preview = start && count > 0 ? fillScheduleTimes(start, minutes, list, t.courts) : [];
+  const waves = multi && count > 0 ? scheduleWaves(list, t.courts).length : count;
+  const uniqueTimes = [...new Set(preview)];
+
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3">
@@ -193,7 +280,9 @@ function TimesForm({ t, onDone }: { t: Tournament; onDone: () => void }) {
       </div>
       <p className="text-sm text-muted">
         {count > 1 && start
-          ? `Sets all ${count} times: ${formatTime(start)}, ${formatTime(addMinutes(start, minutes))} … ${formatTime(addMinutes(start, minutes * (count - 1)))}. You can still change any match afterwards.`
+          ? multi
+            ? `Sets all ${count} times across ${t.courts} courts (${waves} round${waves === 1 ? '' : 's'}): ${formatTime(uniqueTimes[0])}${uniqueTimes.length > 1 ? ` … ${formatTime(uniqueTimes[uniqueTimes.length - 1])}` : ''}. Simultaneous matches share a start time.`
+            : `Sets all ${count} times: ${formatTime(preview[0])}, ${formatTime(preview[1])} … ${formatTime(preview[preview.length - 1])}. You can still change any match afterwards.`
           : 'New matches get their times from here. You can change any of them later.'}
       </p>
       <Button
@@ -212,25 +301,50 @@ function TimesForm({ t, onDone }: { t: Tournament; onDone: () => void }) {
 
 function MatchTimeForm({ t, m, onDone }: { t: Tournament; m: TournamentMatch; onDone: () => void }) {
   const [time, setTime] = useState(m.time ?? '');
-  const [shift, setShift] = useState(true);
-  const later = tournamentMatches(t).filter((x) => x.order > m.order && x.time).length;
+  const multi = isMultiCourt(t);
+  const laterAll = tournamentMatches(t).filter((x) => x.order > m.order && x.time).length;
+  const laterCourt = tournamentMatches(t).filter((x) => x.order > m.order && x.court === m.court && x.time).length;
+  const [shift, setShift] = useState<TimeShiftScope>(() => (multi ? (laterCourt > 0 ? 'court' : 'none') : laterAll > 0 ? 'all' : 'none'));
   const delta = m.time && time ? minutesBetween(m.time, time) : 0;
+  const deltaText = delta ? ` (${delta > 0 ? '+' : '−'}${Math.abs(delta)} min)` : '';
+
   return (
     <div className="space-y-4">
-      <Field label={`${matchCode(m.order)} starts at`}>
+      <Field label={`${matchCode(m.order)}${multi ? ` (${courtLabel(t, m.court)})` : ''} starts at`}>
         <Input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
       </Field>
-      {m.time && later > 0 && (
+      {m.time && laterAll > 0 && !multi && (
         <Toggle
-          checked={shift}
-          onChange={setShift}
-          label={`Move the ${later} later match${later === 1 ? '' : 'es'} too${delta ? ` (${delta > 0 ? '+' : '−'}${Math.abs(delta)} min)` : ''}`}
+          checked={shift !== 'none'}
+          onChange={(on) => setShift(on ? 'all' : 'none')}
+          label={`Move the ${laterAll} later match${laterAll === 1 ? '' : 'es'} too${deltaText}`}
         />
+      )}
+      {m.time && laterAll > 0 && multi && (
+        <div className="space-y-2">
+          <span className="block text-sm font-semibold">Also shift later matches?</span>
+          <Segmented
+            value={shift}
+            onChange={setShift}
+            options={[
+              ...(laterCourt > 0 ? [{ value: 'court' as const, label: courtLabel(t, m.court) }] : []),
+              { value: 'all' as const, label: 'All courts' },
+              { value: 'none' as const, label: 'Just this one' },
+            ]}
+          />
+          <p className="text-xs text-muted">
+            {shift === 'court'
+              ? `Moves ${laterCourt} later match${laterCourt === 1 ? '' : 'es'} on ${courtLabel(t, m.court)}${deltaText}.`
+              : shift === 'all'
+                ? `Moves all ${laterAll} later match${laterAll === 1 ? '' : 'es'} across all courts${deltaText}.`
+                : 'Leaves all other match times unchanged.'}
+          </p>
+        </div>
       )}
       <Button
         block
         onClick={() => {
-          setTournamentMatchTime(t, m.id, time || null, shift && later > 0);
+          setTournamentMatchTime(t, m.id, time || null, laterAll > 0 ? shift : 'none');
           onDone();
         }}
       >
@@ -336,12 +450,18 @@ type DialogState =
   | { kind: 'edit' | 'time' | 'score' | 'delete' | 'reset'; m: TournamentMatch }
   | null;
 
-export function ScheduleTab({ t, isAdmin }: { t: Tournament; isAdmin: boolean }) {
+export function ScheduleTab({ t, isAdmin, onEditCourts }: { t: Tournament; isAdmin: boolean; onEditCourts?: () => void }) {
   const navigate = useNavigate();
+  const { nameOf } = useData();
   const scorer = useScorer();
   const [dialog, setDialog] = useState<DialogState>(null);
+  const [courtFilter, setCourtFilter] = useState<'all' | number>('all');
+  const [startPick, setStartPick] = useState<TournamentMatch | null>(null);
+  const [startingId, setStartingId] = useState<string | null>(null);
   const list = tournamentMatches(t);
-  const live = liveMatch(t);
+  const multi = isMultiCourt(t);
+  const free = freeCourts(t);
+  const canStartAny = free.length > 0;
   const doubles = list.filter((m) => m.kind === 'doubles').length;
   const noTeams = !t.teams.a.players.length || !t.teams.b.players.length;
   // A finished tournament's schedule is final: no more matches or times to set (reopen it to add some).
@@ -349,23 +469,50 @@ export function ScheduleTab({ t, isAdmin }: { t: Tournament; isAdmin: boolean })
   const hrefOf = (m: TournamentMatch) => `/tournaments/${t.id}/matches/${m.id}`;
   const close = () => setDialog(null);
 
-  const start = (m: TournamentMatch) => {
-    if (live && live.id !== m.id) return toast(`${matchCode(live.order)} is still on court. Finish it first.`, 'error');
-    startTournamentMatch(t, m.id, scorer);
-    navigate(hrefOf(m));
+  const filterCourts = multi ? [...new Set([...courtNumbers(t), ...list.map((m) => m.court)])].sort((a, b) => a - b) : [];
+  const activeFilter: 'all' | number = multi && courtFilter !== 'all' && filterCourts.includes(courtFilter) ? courtFilter : 'all';
+  const visible = activeFilter === 'all' ? list : list.filter((m) => m.court === activeFilter);
+  const withinCourt = activeFilter === 'all' ? undefined : activeFilter;
+
+  const startOn = async (m: TournamentMatch, court: number) => {
+    if (startingId) return;
+    setStartingId(m.id);
+    try {
+      const ok = await startTournamentMatch(t, m.id, scorer, court, nameOf);
+      if (ok) navigate(hrefOf(m));
+    } finally {
+      setStartingId(null);
+    }
   };
 
-  const actions = (m: TournamentMatch, i: number): MenuItem[] => [
-    ...(m.status === 'scheduled' && !live && editable ? [{ label: 'Start and score', icon: <Play size={16} />, onClick: () => start(m) }] : []),
-    ...(m.status !== 'scheduled' ? [{ label: m.status === 'live' ? 'Open the scorer' : 'Open', icon: <Tv size={16} />, onClick: () => navigate(hrefOf(m)) }] : []),
-    { label: m.status === 'completed' ? 'Edit the score' : 'Enter the final score', icon: <Hash size={16} />, onClick: () => setDialog({ kind: 'score', m }) },
-    { label: 'Change players', icon: <Pencil size={16} />, onClick: () => setDialog({ kind: 'edit', m }) },
-    { label: 'Change the time', icon: <Clock size={16} />, onClick: () => setDialog({ kind: 'time', m }) },
-    ...(i > 0 ? [{ label: 'Move up', icon: <ArrowUp size={16} />, onClick: () => moveTournamentMatch(t, m.id, -1) }] : []),
-    ...(i < list.length - 1 ? [{ label: 'Move down', icon: <ArrowDown size={16} />, onClick: () => moveTournamentMatch(t, m.id, 1) }] : []),
-    ...(m.status !== 'scheduled' ? [{ label: 'Reset to not played', icon: <RotateCcw size={16} />, onClick: () => setDialog({ kind: 'reset', m }) }] : []),
-    { label: 'Delete match', icon: <Trash2 size={16} />, danger: true, onClick: () => setDialog({ kind: 'delete', m }) },
-  ];
+  const start = (m: TournamentMatch) => {
+    if (startingId) return;
+    const check = checkStartMatch(t, m);
+    if (!check.ok) return toast(startConflictMessage(t, check, nameOf), 'error');
+    if (check.reassigned) {
+      setStartPick(m);
+      return;
+    }
+    void startOn(m, check.court);
+  };
+
+  const actions = (m: TournamentMatch, i: number): MenuItem[] => {
+    const otherCourt = multi && t.courts === 2 ? (m.court === 1 ? 2 : 1) : null;
+    return [
+      ...(m.status === 'scheduled' && canStartAny && editable ? [{ label: 'Start and score', icon: <Play size={16} />, onClick: () => start(m) }] : []),
+      ...(m.status !== 'scheduled' ? [{ label: m.status === 'live' ? 'Open the scorer' : 'Open', icon: <Tv size={16} />, onClick: () => navigate(hrefOf(m)) }] : []),
+      { label: m.status === 'completed' ? 'Edit the score' : 'Enter the final score', icon: <Hash size={16} />, onClick: () => setDialog({ kind: 'score', m }) },
+      { label: multi ? 'Change players & court' : 'Change players', icon: <Pencil size={16} />, onClick: () => setDialog({ kind: 'edit', m }) },
+      ...(otherCourt !== null && m.status === 'scheduled' && editable
+        ? [{ label: `Move to ${courtLabel(t, otherCourt)}`, icon: <ArrowLeftRight size={16} />, onClick: () => editTournamentMatch(t, m.id, { court: otherCourt }) }]
+        : []),
+      { label: 'Change the time', icon: <Clock size={16} />, onClick: () => setDialog({ kind: 'time', m }) },
+      ...(i > 0 ? [{ label: 'Move up', icon: <ArrowUp size={16} />, onClick: () => moveTournamentMatch(t, m.id, -1, withinCourt) }] : []),
+      ...(i < visible.length - 1 ? [{ label: 'Move down', icon: <ArrowDown size={16} />, onClick: () => moveTournamentMatch(t, m.id, 1, withinCourt) }] : []),
+      ...(m.status !== 'scheduled' ? [{ label: 'Reset to not played', icon: <RotateCcw size={16} />, onClick: () => setDialog({ kind: 'reset', m }) }] : []),
+      { label: 'Delete match', icon: <Trash2 size={16} />, danger: true, onClick: () => setDialog({ kind: 'delete', m }) },
+    ];
+  };
 
   const confirm = dialog && (dialog.kind === 'delete' || dialog.kind === 'reset') ? dialog : null;
 
@@ -375,7 +522,15 @@ export function ScheduleTab({ t, isAdmin }: { t: Tournament; isAdmin: boolean })
       <Card>
         <CardHeader
           title={`${list.length} match${list.length === 1 ? '' : 'es'}`}
-          subtitle={`${doubles} doubles · ${list.length - doubles} singles${t.schedule.start ? ` · from ${formatTime(t.schedule.start)}, ${t.schedule.minutes} min each` : ''}`}
+          subtitle={`${doubles} doubles · ${list.length - doubles} singles${multi ? ` · ${t.courts} courts` : ''}${t.schedule.start ? ` · from ${formatTime(t.schedule.start)}, ${t.schedule.minutes} min each` : ''}`}
+          action={
+            editable &&
+            onEditCourts && (
+              <Button variant="secondary" size="sm" onClick={onEditCourts}>
+                <LayoutGrid size={14} /> {t.courts === 1 ? 'Courts' : `${t.courts} courts`}
+              </Button>
+            )
+          }
         />
         {editable && (
           <div className="flex flex-wrap gap-2 px-4 pt-3">
@@ -390,20 +545,63 @@ export function ScheduleTab({ t, isAdmin }: { t: Tournament; isAdmin: boolean })
             </Button>
           </div>
         )}
+        {multi && list.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 px-4 pt-3" role="tablist" aria-label="Filter by court">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeFilter === 'all'}
+              onClick={() => setCourtFilter('all')}
+              className={cn(
+                'inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition',
+                activeFilter === 'all' ? 'border-transparent bg-chip text-chip-ink' : 'border-line text-muted hover:bg-surface-2 hover:text-ink',
+              )}
+            >
+              All ({list.length})
+            </button>
+            {filterCourts.map((c) => {
+              const hasLive = liveMatchOnCourt(t, c) !== null;
+              const selected = activeFilter === c;
+              return (
+                <button
+                  key={c}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setCourtFilter(c)}
+                  className={cn(
+                    'inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition',
+                    selected ? 'border-transparent bg-chip text-chip-ink' : 'border-line text-muted hover:bg-surface-2 hover:text-ink',
+                  )}
+                >
+                  {hasLive && <span className={cn('inline-flex', selected ? 'text-accent-ink' : 'text-accent')}><LiveDot /></span>}
+                  {courtLabel(t, c)}
+                </button>
+              );
+            })}
+          </div>
+        )}
         {list.length === 0 ? (
           <p className="px-4 pt-2 pb-4 text-sm text-muted">
             {editable ? 'No matches yet. Create matches makes the whole schedule from the teams; Add one adds a single match.' : 'The schedule appears here once it is set.'}
           </p>
+        ) : visible.length === 0 ? (
+          <p className="px-4 pt-3 pb-4 text-sm text-muted">No matches scheduled on {courtLabel(t, activeFilter as number)} yet.</p>
         ) : (
           <ol className="divide-y divide-line pt-2">
-            {list.map((m, i) => {
+            {visible.map((m, i) => {
               const winner = matchWinner(m);
               // Finished and scored point by point: how the game went.
               const flow = m.status === 'completed' ? matchFlow(rallyGameOf(t, m)) : null;
+              const overlaps =
+                multi && m.status === 'scheduled'
+                  ? scheduledOverlaps(t, { id: m.id, order: m.order, court: m.court, time: m.time, players: [...m.a, ...m.b] })
+                  : [];
               return (
                 <li key={m.id} className={cn('px-4 py-3', m.status === 'live' && 'bg-accent/5')}>
                   <div className="flex min-h-8 items-center gap-2">
                     <span className="font-score text-lg leading-none font-black tracking-wide">{matchCode(m.order)}</span>
+                    {multi && <CourtPill t={t} court={m.court} />}
                     <span className="min-w-0 flex-1 truncate text-xs text-muted">
                       {m.time ? formatTime(m.time) : 'No time'} · {m.kind === 'doubles' ? 'Doubles' : 'Singles'}
                       {rulesFor(t, m).pointsToWin !== t.pointsToWin && ` · to ${rulesFor(t, m).pointsToWin}`}
@@ -420,9 +618,9 @@ export function ScheduleTab({ t, isAdmin }: { t: Tournament; isAdmin: boolean })
                         </Badge>
                       </Link>
                     )}
-                    {m.status === 'scheduled' && editable && !live && (
-                      <Button size="sm" variant="secondary" onClick={() => start(m)}>
-                        <Play size={14} /> Start
+                    {m.status === 'scheduled' && editable && canStartAny && (
+                      <Button size="sm" variant="secondary" disabled={startingId !== null} onClick={() => start(m)}>
+                        <Play size={14} /> {startingId === m.id ? 'Starting…' : 'Start'}
                       </Button>
                     )}
                     {isAdmin && <Menu trigger={<MoreVertical size={18} />} items={actions(m, i)} label={`${matchCode(m.order)} actions`} />}
@@ -431,6 +629,17 @@ export function ScheduleTab({ t, isAdmin }: { t: Tournament; isAdmin: boolean })
                     <SideNames t={t} team="a" ids={m.a} result={winner && (winner === 'a' ? 'won' : 'lost')} />
                     <SideNames t={t} team="b" ids={m.b} result={winner && (winner === 'b' ? 'won' : 'lost')} />
                   </Link>
+                  {overlaps.length > 0 && (
+                    <p className="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-warn">
+                      <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+                      <span>
+                        Overlap:{' '}
+                        {overlaps
+                          .map((o) => `${listJoin(o.players.map(nameOf))} also in ${matchCode(o.match.order)} (${courtLabel(t, o.match.court)})`)
+                          .join(' · ')}
+                      </span>
+                    </p>
+                  )}
                   {flow && <ScoreFlow sides={tournamentSides(t)} flow={flow} />}
                 </li>
               );
@@ -441,7 +650,7 @@ export function ScheduleTab({ t, isAdmin }: { t: Tournament; isAdmin: boolean })
         {editable && list.length >= 3 && (
           <div className="border-t border-line p-3">
             <Button size="sm" variant="secondary" block disabled={noTeams} onClick={() => setDialog({ kind: 'add' })}>
-              <Plus size={15} /> Add {matchCode(list.length + 1)}
+              <Plus size={15} /> Add {matchCode(nextOrder(t))}
             </Button>
           </div>
         )}
@@ -452,21 +661,31 @@ export function ScheduleTab({ t, isAdmin }: { t: Tournament; isAdmin: boolean })
       <EditHistory edits={t.edits} hrefOf={(n) => matchPath(t, n)} />
 
       <Dialog open={dialog?.kind === 'create'} onClose={close} title="Create matches">
-        {dialog?.kind === 'create' && <CreateMatchesForm t={t} onDone={close} />}
+        {dialog?.kind === 'create' && <CreateMatchesForm key={t.id} t={t} onDone={close} />}
       </Dialog>
 
       <Dialog open={dialog?.kind === 'add' || dialog?.kind === 'edit'} onClose={close} title={dialog?.kind === 'edit' ? `Change ${matchCode(dialog.m.order)}` : 'Add matches'}>
-        {(dialog?.kind === 'add' || dialog?.kind === 'edit') && <MatchForm t={t} match={dialog.kind === 'edit' ? dialog.m : null} onDone={close} />}
+        {(dialog?.kind === 'add' || dialog?.kind === 'edit') && (
+          <MatchForm key={dialog.kind === 'edit' ? dialog.m.id : `add-${withinCourt ?? 'all'}`} t={t} match={dialog.kind === 'edit' ? dialog.m : null} defaultCourt={withinCourt} onDone={close} />
+        )}
       </Dialog>
       <Dialog open={dialog?.kind === 'times'} onClose={close} title="Match times">
-        {dialog?.kind === 'times' && <TimesForm t={t} onDone={close} />}
+        {dialog?.kind === 'times' && <TimesForm key={t.id} t={t} onDone={close} />}
       </Dialog>
       <Dialog open={dialog?.kind === 'time'} onClose={close} title="Change the time">
-        {dialog?.kind === 'time' && <MatchTimeForm t={t} m={dialog.m} onDone={close} />}
+        {dialog?.kind === 'time' && <MatchTimeForm key={dialog.m.id} t={t} m={dialog.m} onDone={close} />}
       </Dialog>
       <Dialog open={dialog?.kind === 'score'} onClose={close} title={dialog?.kind === 'score' ? `${matchCode(dialog.m.order)} final score` : ''}>
-        {dialog?.kind === 'score' && <ScoreForm t={t} m={dialog.m} onDone={close} />}
+        {dialog?.kind === 'score' && <ScoreForm key={dialog.m.id} t={t} m={dialog.m} onDone={close} />}
       </Dialog>
+      <StartMatchDialog
+        t={t}
+        match={startPick}
+        onPick={(court) => {
+          if (startPick) void startOn(startPick, court);
+        }}
+        onClose={() => setStartPick(null)}
+      />
       <Dialog
         open={confirm !== null}
         onClose={close}

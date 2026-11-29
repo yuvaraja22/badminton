@@ -41,6 +41,7 @@ export function TournamentRow({ t }: { t: Tournament }) {
           <span aria-hidden>·</span>
           <span>
             {count} match{count === 1 ? '' : 'es'}
+            {t.courts > 1 && ` · ${t.courts} courts`}
           </span>
         </div>
       </div>

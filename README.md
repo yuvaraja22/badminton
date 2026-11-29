@@ -30,10 +30,13 @@ Runs for free on **Vercel (Hobby)** with **Firebase Firestore + Auth (Spark plan
   percentages: up to 57% is an even match, 70% or more means one team is stronger.
 - **Team tournaments.** Two teams (optional names, team colours), players on Team A, Team B or both (a common player
   plays for whichever side each match says) — set up with **Save teams**, then **Edit teams** / **Update teams** — and a
-  hand-made schedule of doubles and singles with tentative times (auto-filled from a start time, then editable).
-  **Share** (link, PDF or download) opens the tournament in the app; the PDF is the schedule before it starts and the
-  full results after. The **live scorer** is full screen: tap a team's half for a point, **Undo**, swap sides;
-  it calls game point, deuce and change of ends, and everyone watching sees the score as it happens. Games are to 21
+  schedule of doubles and singles across **1 to 6 courts** (with optional venue labels like "Court 4" & "Court 7",
+  court filter pills, court-scoped time shifting, Smart Start onto another free court if an assigned court is busy,
+  and live player-conflict protection).
+  **Share** (link, PDF or download) opens the tournament in the app; the PDF is the schedule (with a Court column for
+  multi-court tournaments) before it starts and the full results after. The **live scorer** is full screen: tap a team's
+  half for a point, **Undo**, swap sides; multiple admins can score different courts simultaneously from their own phones.
+  It calls game point, deuce and change of ends, and everyone watching sees the score as it happens. Games are to 21
   (win by 2, max 30); the scorer can switch a match to any target, e.g. 15 (max 21) or 10 (max 14). Most matches won
   takes the tournament, total points break a tie. **Results** has the same report as a session (MVP, standings,
   partnerships, takeaways, match log) plus **point-by-point** stats from the scorer: longest run, biggest comeback,
@@ -41,9 +44,10 @@ Runs for free on **Vercel (Hobby)** with **Firebase Firestore + Auth (Spark plan
   its matches count in the stats exactly like sessions — profiles, leaderboard, partnerships, ratings — singles included.
 - **Create matches (tournaments).** After picking the teams, **Create matches** ranks each team best first (by rating,
   which you can reorder) and asks how many doubles and singles. Doubles pair the same ranks: A1 & A2 vs B1 & B2, then
-  A1 & A3 vs B1 & B3, then whoever has played least; singles are A1 vs B1, A2 vs B2… mixed in so as few players as
-  possible play twice in a row. You see the list before anything is saved, and can add it after the current matches or
-  replace the ones not played yet.
+  whoever has played least; singles are A1 vs B1, A2 vs B2… mixed in so as few players as possible play twice in a row.
+  On multi-court tournaments, matches are packed into conflict-free parallel rounds across courts so nobody is
+  double-booked in the same slot. You see the list (and court assignments) before anything is saved, and can add it
+  after the current matches or replace the ones not played yet.
 - **Player auction (tournaments).** Before matches are scheduled, admins can draft Team A and Team B via a live auction
   instead of picking teams manually. Two playing captains join their own teams for free and bid from their linked Google
   accounts while everyone else watches live. Admins choose **Open ascending** (quick increments or custom amounts; passing

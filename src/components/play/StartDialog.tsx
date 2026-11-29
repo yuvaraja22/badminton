@@ -4,23 +4,39 @@ import { CalendarDays, ChevronRight, Swords } from 'lucide-react';
 import { createTournament } from '../../lib/data/mutations';
 import { DEFAULT_TOURNAMENT_NAME } from '../../lib/engine/tournament';
 import { nextWeekendISO } from '../../lib/format';
+import { MAX_COURTS } from '../../lib/types';
 import { Button } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
-import { Field, Input } from '../ui/Field';
+import { Field, Input, Select } from '../ui/Field';
 
 function NewTournamentForm({ onCreated }: { onCreated: (id: string) => void }) {
   const [name, setName] = useState(DEFAULT_TOURNAMENT_NAME);
   const [date, setDate] = useState(nextWeekendISO());
+  const [courts, setCourts] = useState(1);
   return (
     <div className="space-y-4">
       <Field label="Name">
         <Input value={name} maxLength={60} onChange={(e) => setName(e.target.value)} autoFocus />
       </Field>
-      <Field label="Date">
-        <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-      </Field>
-      <p className="text-sm text-muted">Next you'll pick the two teams and their players, then add the matches.</p>
-      <Button block disabled={!name.trim() || !date} onClick={() => onCreated(createTournament({ name, date }))}>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Date">
+          <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+        </Field>
+        <Field label="Courts">
+          <Select value={courts} onChange={(e) => setCourts(Number(e.target.value))}>
+            {Array.from({ length: MAX_COURTS }, (_, i) => i + 1).map((n) => (
+              <option key={n} value={n}>
+                {n} {n === 1 ? 'court' : 'courts'}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      </div>
+      <p className="text-sm text-muted">
+        Next you'll pick the two teams and their players, then add the matches.
+        {courts > 1 ? ' You can rename the courts later in Tournament details.' : ''}
+      </p>
+      <Button block disabled={!name.trim() || !date} onClick={() => onCreated(createTournament({ name, date, courts }))}>
         Create tournament
       </Button>
     </div>

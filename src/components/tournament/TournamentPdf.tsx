@@ -1,5 +1,5 @@
 import { Document, Font, Page, StyleSheet, Text, View } from '@react-pdf/renderer';
-import { playerTeam, resultLine, rulesFor, teamScore, tournamentMatches, tournamentRally, tournamentReport } from '../../lib/engine/tournament';
+import { courtLabel, isMultiCourt, playerTeam, resultLine, rulesFor, teamScore, tournamentMatches, tournamentRally, tournamentReport } from '../../lib/engine/tournament';
 import { formatTime, longDate, matchCode } from '../../lib/format';
 import { teamFill, teamName, tournamentSides } from '../../lib/teamColors';
 import type { PlayerId, TeamKey, Tournament } from '../../lib/types';
@@ -49,7 +49,7 @@ const s = StyleSheet.create({
   footer: { position: 'absolute', bottom: 20, left: 34, right: 34, flexDirection: 'row', justifyContent: 'space-between', fontSize: 7, color: GREY },
 });
 
-const COL = { code: 32, time: 46, kind: 52 };
+const COL = { code: 32, time: 46, court: 64, kind: 56 };
 
 function Footer({ text }: { text: string }) {
   return (
@@ -99,11 +99,12 @@ function Side({ t, team, ids, nameOf }: { t: Tournament; team: TeamKey; ids: Pla
 function SchedulePage({ t, nameOf }: { t: Tournament; nameOf: (id: PlayerId) => string }) {
   const matches = tournamentMatches(t);
   const doubles = matches.filter((m) => m.kind === 'doubles').length;
+  const multi = isMultiCourt(t);
   return (
     <Page size="A4" style={s.page}>
       <Header
         title={t.name}
-        subtitle={`${longDate(t.date)} · ${teamName(t, 'a')} vs ${teamName(t, 'b')} · one game to ${t.pointsToWin} (win by 2, max ${t.maxPoints})`}
+        subtitle={`${longDate(t.date)} · ${teamName(t, 'a')} vs ${teamName(t, 'b')}${multi ? ` · ${t.courts} courts` : ''} · one game to ${t.pointsToWin} (win by 2, max ${t.maxPoints})`}
         pill={`Schedule • ${doubles} doubles, ${matches.length - doubles} singles`}
       />
       <View style={s.teams}>
@@ -118,18 +119,35 @@ function SchedulePage({ t, nameOf }: { t: Tournament; nameOf: (id: PlayerId) => 
       </View>
       <Section>Schedule</Section>
       <View style={s.table}>
-        <View style={s.th}>
-          <Text style={[s.thText, { width: COL.code }]}>#</Text>
-          <Text style={[s.thText, { width: COL.time }]}>Time</Text>
-          <Text style={[s.thText, { width: COL.kind }]}>Type</Text>
-          <Text style={[s.thText, { flex: 1 }]}>{teamName(t, 'a')}</Text>
-          <Text style={[s.thText, { flex: 1 }]}>{teamName(t, 'b')}</Text>
+        <View wrap={false}>
+          <View style={s.th}>
+            <Text style={[s.thText, { width: COL.code }]}>#</Text>
+            <Text style={[s.thText, { width: COL.time }]}>Time</Text>
+            {multi && <Text style={[s.thText, { width: COL.court, paddingRight: 4 }]}>Court</Text>}
+            <Text style={[s.thText, { width: COL.kind, paddingRight: 4 }]}>Type</Text>
+            <Text style={[s.thText, { flex: 1 }]}>{teamName(t, 'a')}</Text>
+            <Text style={[s.thText, { flex: 1 }]}>{teamName(t, 'b')}</Text>
+          </View>
+          {matches[0] && (
+            <View style={s.tr}>
+              <Text style={{ width: COL.code, fontFamily: B }}>{matchCode(matches[0].order)}</Text>
+              <Text style={{ width: COL.time }}>{matches[0].time ? formatTime(matches[0].time) : '–'}</Text>
+              {multi && <Text style={{ width: COL.court, paddingRight: 4, fontFamily: B }}>{courtLabel(t, matches[0].court)}</Text>}
+              <Text style={{ width: COL.kind, paddingRight: 4, color: GREY }}>
+                {matches[0].kind === 'doubles' ? 'Doubles' : 'Singles'}
+                {rulesFor(t, matches[0]).pointsToWin !== t.pointsToWin ? ` · to ${rulesFor(t, matches[0]).pointsToWin}` : ''}
+              </Text>
+              <Side t={t} team="a" ids={matches[0].a} nameOf={nameOf} />
+              <Side t={t} team="b" ids={matches[0].b} nameOf={nameOf} />
+            </View>
+          )}
         </View>
-        {matches.map((m) => (
+        {matches.slice(1).map((m) => (
           <View key={m.id} style={s.tr} wrap={false}>
             <Text style={{ width: COL.code, fontFamily: B }}>{matchCode(m.order)}</Text>
             <Text style={{ width: COL.time }}>{m.time ? formatTime(m.time) : '–'}</Text>
-            <Text style={{ width: COL.kind, color: GREY }}>
+            {multi && <Text style={{ width: COL.court, paddingRight: 4, fontFamily: B }}>{courtLabel(t, m.court)}</Text>}
+            <Text style={{ width: COL.kind, paddingRight: 4, color: GREY }}>
               {m.kind === 'doubles' ? 'Doubles' : 'Singles'}
               {rulesFor(t, m).pointsToWin !== t.pointsToWin ? ` · to ${rulesFor(t, m).pointsToWin}` : ''}
             </Text>

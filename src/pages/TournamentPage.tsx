@@ -2,23 +2,23 @@ import { useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ChevronLeft, ChevronRight, CircleStop, Download, FileText, Gavel, Link2, MoreVertical, Pencil, RotateCcw, Share2, Trash2 } from 'lucide-react';
 import { useAuth, useData } from '../lib/data/context';
-import { deleteTournament, updateTournament } from '../lib/data/mutations';
+import { deleteTournament, updateTournament, updateTournamentDetails } from '../lib/data/mutations';
 import { useAuction } from '../lib/data/useAuction';
-import { liveMatch, resultLine, teamScore } from '../lib/engine/tournament';
-import { longDate, matchCode } from '../lib/format';
+import { courtLabel, isMultiCourt, liveMatches, resultLine, teamScore } from '../lib/engine/tournament';
+import { listJoin, longDate, matchCode } from '../lib/format';
 import { shareLink, type ShareMessage } from '../lib/share';
 import { toast } from '../lib/toast';
-import type { Tournament } from '../lib/types';
+import { MAX_COURT_NAME, MAX_COURTS, type Tournament } from '../lib/types';
 import { exportTournamentPdf } from '../components/tournament/exportTournamentPdf';
 import { ResultsTab } from '../components/tournament/ResultsTab';
 import { ScheduleTab } from '../components/tournament/ScheduleTab';
-import { SideNames, TeamScoreBar, TournamentStatusBadge } from '../components/tournament/TeamBits';
+import { CourtPill, SideNames, TeamScoreBar, TournamentStatusBadge } from '../components/tournament/TeamBits';
 import { TeamsTab } from '../components/tournament/TeamsTab';
 import { LiveDot } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { Card, Empty, Notice, Spinner } from '../components/ui/Card';
 import { Dialog } from '../components/ui/Dialog';
-import { Field, Input } from '../components/ui/Field';
+import { Field, Input, Select } from '../components/ui/Field';
 import { Menu } from '../components/ui/Menu';
 import { Segmented } from '../components/ui/Segmented';
 
@@ -27,23 +27,80 @@ type Tab = 'schedule' | 'teams' | 'results';
 function DetailsForm({ t, onDone }: { t: Tournament; onDone: () => void }) {
   const [name, setName] = useState(t.name);
   const [date, setDate] = useState(t.date);
+  const [courts, setCourts] = useState(t.courts);
+  const [courtNames, setCourtNames] = useState<Record<string, string>>({ ...t.courtNames });
+  const [saving, setSaving] = useState(false);
+
+  const liveRemoved = liveMatches(t).filter((m) => m.court > courts);
+  const scheduledRemoved = Object.values(t.matches).filter((m) => m.status === 'scheduled' && m.court > courts).length;
+  const hasTimedScheduled = Object.values(t.matches).some((m) => m.status === 'scheduled' && m.time !== null);
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const ok = await updateTournamentDetails(t, { name: name.trim(), date, courts, courtNames });
+      if (ok) onDone();
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <Field label="Name">
         <Input value={name} maxLength={60} onChange={(e) => setName(e.target.value)} />
       </Field>
-      <Field label="Date">
-        <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-      </Field>
-      <Button
-        block
-        disabled={!name.trim() || !date}
-        onClick={() => {
-          updateTournament(t.id, { name: name.trim(), date });
-          onDone();
-        }}
-      >
-        Save
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Date">
+          <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+        </Field>
+        <Field label="Courts">
+          <Select value={courts} onChange={(e) => setCourts(Number(e.target.value))}>
+            {Array.from({ length: MAX_COURTS }, (_, i) => i + 1).map((n) => (
+              <option key={n} value={n}>
+                {n} {n === 1 ? 'court' : 'courts'}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      </div>
+      {courts > 1 && (
+        <div className="space-y-2">
+          <div>
+            <span className="block text-sm font-semibold">Court names (optional)</span>
+            <span className="block text-xs text-muted">Use real venue court numbers like “Court 4” or “Court 7”, or leave blank for defaults.</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            {Array.from({ length: courts }, (_, i) => i + 1).map((c) => (
+              <Input
+                key={c}
+                aria-label={`Court ${c} name`}
+                maxLength={MAX_COURT_NAME}
+                placeholder={`Court ${c}`}
+                value={courtNames[String(c)] ?? ''}
+                onChange={(e) => setCourtNames((prev) => ({ ...prev, [String(c)]: e.target.value }))}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+      {liveRemoved.length > 0 && (
+        <Notice tone="bad">
+          Finish {listJoin(liveRemoved.map((m) => `${matchCode(m.order)} (${courtLabel(t, m.court)})`))} before reducing to {courts}{' '}
+          {courts === 1 ? 'court' : 'courts'}.
+        </Notice>
+      )}
+      {liveRemoved.length === 0 && scheduledRemoved > 0 && (
+        <Notice tone="warn">
+          {scheduledRemoved} scheduled match{scheduledRemoved === 1 ? '' : 'es'} on removed courts will move to the remaining{' '}
+          {courts === 1 ? 'court' : `${courts} courts`}.
+        </Notice>
+      )}
+      {liveRemoved.length === 0 && courts !== t.courts && hasTimedScheduled && (
+        <p className="text-xs text-muted">Existing start times stay as they are — tap Times on the Schedule tab to reflow them for {courts} {courts === 1 ? 'court' : 'courts'}.</p>
+      )}
+      <Button block disabled={!name.trim() || !date || liveRemoved.length > 0 || saving} onClick={() => void save()}>
+        {saving ? 'Saving…' : 'Save'}
       </Button>
     </div>
   );
@@ -84,7 +141,8 @@ export default function TournamentPage() {
   ];
   const requested = params.get('tab') as Tab | null;
   const tab = tabs.some((x) => x.value === requested) ? requested! : 'schedule';
-  const live = liveMatch(t);
+  const liveList = liveMatches(t);
+  const multi = isMultiCourt(t);
   const score = teamScore(t);
 
   // Goes with the link and with the PDF.
@@ -111,7 +169,9 @@ export default function TournamentPage() {
         <div className="min-w-0">
           <h1 className="text-[1.9rem] leading-[1.02] font-extrabold tracking-[-0.035em]">{t.name}</h1>
           <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted">
-            {longDate(t.date)} <TournamentStatusBadge t={t} />
+            {longDate(t.date)}
+            {multi && <> · {t.courts} courts</>}
+            <TournamentStatusBadge t={t} />
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -134,7 +194,7 @@ export default function TournamentPage() {
             <Menu
               trigger={<MoreVertical size={20} />}
               items={[
-                { label: 'Edit name and date', icon: <Pencil size={16} />, onClick: () => setDialog('details') },
+                { label: 'Edit details & courts', icon: <Pencil size={16} />, onClick: () => setDialog('details') },
                 t.status === 'completed'
                   ? {
                       label: 'Reopen tournament',
@@ -173,32 +233,39 @@ export default function TournamentPage() {
         </Link>
       )}
 
-      {live && (
-        <Link to={`/tournaments/${t.id}/matches/${live.id}`} className="mb-3 block">
-          <Card className="flex items-center gap-3 border-accent/40 px-4 py-3 transition hover:-translate-y-0.5">
-            <span className="font-score flex shrink-0 items-center gap-1.5 rounded-full bg-accent px-2.5 py-1 text-base leading-none font-black tracking-wide text-accent-ink">
-              <LiveDot /> {matchCode(live.order)}
-            </span>
-            <span className="min-w-0 flex-1 space-y-0.5 text-sm">
-              <SideNames t={t} team="a" ids={live.a} />
-              <SideNames t={t} team="b" ids={live.b} />
-            </span>
-            <span className="font-score tabular text-[2rem] leading-none font-black">
-              {live.scoreA}–{live.scoreB}
-            </span>
-            <ChevronRight size={18} className="shrink-0 text-muted" />
-          </Card>
-        </Link>
+      {liveList.length > 0 && (
+        <div className="mb-3 space-y-2">
+          {liveList.map((live) => (
+            <Link key={live.id} to={`/tournaments/${t.id}/matches/${live.id}`} className="block">
+              <Card className="flex items-center gap-3 border-accent/40 px-4 py-3 transition hover:-translate-y-0.5">
+                <div className="flex shrink-0 flex-col items-start gap-1">
+                  <span className="font-score flex items-center gap-1.5 rounded-full bg-accent px-2.5 py-1 text-base leading-none font-black tracking-wide text-accent-ink">
+                    <LiveDot /> {matchCode(live.order)}
+                  </span>
+                  {multi && <CourtPill t={t} court={live.court} />}
+                </div>
+                <span className="min-w-0 flex-1 space-y-0.5 text-sm">
+                  <SideNames t={t} team="a" ids={live.a} />
+                  <SideNames t={t} team="b" ids={live.b} />
+                </span>
+                <span className="font-score tabular text-[2rem] leading-none font-black">
+                  {live.scoreA}–{live.scoreB}
+                </span>
+                <ChevronRight size={18} className="shrink-0 text-muted" />
+              </Card>
+            </Link>
+          ))}
+        </div>
       )}
 
       <Segmented value={tab} onChange={(v) => setParams({ tab: v }, { replace: true })} options={tabs} className="mb-4" />
 
-      {tab === 'schedule' && <ScheduleTab t={t} isAdmin={isAdmin} />}
+      {tab === 'schedule' && <ScheduleTab t={t} isAdmin={isAdmin} onEditCourts={() => setDialog('details')} />}
       {tab === 'teams' && <TeamsTab key={t.id} t={t} isAdmin={isAdmin} auctionActive={Boolean(activeAuction)} />}
       {tab === 'results' && <ResultsTab t={t} />}
 
       <Dialog open={dialog === 'details'} onClose={() => setDialog(null)} title="Tournament details">
-        {dialog === 'details' && <DetailsForm t={t} onDone={() => setDialog(null)} />}
+        {dialog === 'details' && <DetailsForm key={t.id} t={t} onDone={() => setDialog(null)} />}
       </Dialog>
       <Dialog
         open={dialog === 'finish'}
@@ -223,8 +290,13 @@ export default function TournamentPage() {
       >
         <div className="space-y-3 text-sm">
           <p className="font-semibold">{resultLine({ ...t, status: 'completed' })}.</p>
-          {live && <Notice tone="warn">{matchCode(live.order)} is still on court. Finishing now leaves it out of the result.</Notice>}
-          {score.remaining > (live ? 1 : 0) && <p className="text-muted">Matches not played are left out. You can reopen the tournament later.</p>}
+          {liveList.length > 0 && (
+            <Notice tone="warn">
+              {listJoin(liveList.map((m) => matchCode(m.order)))} {liveList.length === 1 ? 'is' : 'are'} still on court. Finishing now leaves{' '}
+              {liveList.length === 1 ? 'it' : 'them'} out of the result.
+            </Notice>
+          )}
+          {score.remaining > liveList.length && <p className="text-muted">Matches not played are left out. You can reopen the tournament later.</p>}
         </div>
       </Dialog>
       <Dialog

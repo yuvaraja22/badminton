@@ -223,12 +223,19 @@ export interface TournamentTeam {
 
 export type MatchKind = 'doubles' | 'singles';
 
+/** Most courts a tournament can run in parallel. */
+export const MAX_COURTS = 6;
+/** Max length of a custom court label (e.g. "Court 4"). */
+export const MAX_COURT_NAME = 20;
+
 export type TournamentMatchStatus = 'scheduled' | 'live' | 'completed';
 
 export interface TournamentMatch {
   id: string;
   /** Position in the schedule, 1-based (shown as M01, M02…). */
   order: number;
+  /** 1-based court number this match is assigned to (1 for single-court tournaments). */
+  court: number;
   kind: MatchKind;
   /** Team A's players in this match (one for singles, two for doubles), and Team B's. */
   a: PlayerId[];
@@ -261,6 +268,10 @@ export interface Tournament {
   /** YYYY-MM-DD */
   date: string;
   status: TournamentStatus;
+  /** Number of courts running in parallel (1–6; 1 for single-court tournaments). */
+  courts: number;
+  /** Optional custom court labels keyed by 1-based court number (e.g. { "1": "Court 4" }); empty falls back to "Court N". */
+  courtNames: Record<string, string>;
   /** Every match is one game to pointsToWin, won by 2 points, capped at maxPoints. */
   pointsToWin: number;
   maxPoints: number;

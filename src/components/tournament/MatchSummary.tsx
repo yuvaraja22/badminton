@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { ChevronLeft, ChevronRight, Play, RotateCcw } from 'lucide-react';
 import { useAuth, useData } from '../../lib/data/context';
@@ -5,14 +6,16 @@ import { resumeTournamentMatch, startTournamentMatch } from '../../lib/data/muta
 import { useScorer } from '../../lib/data/useScorer';
 import { marginLabel } from '../../lib/engine/labels';
 import { matchFlow } from '../../lib/engine/rally';
-import { liveMatch, matchPath, matchWinner, nextMatch, rallyGameOf, rulesFor, tournamentMatches } from '../../lib/engine/tournament';
+import { checkStartMatch, courtLabel, freeCourts, isMultiCourt, matchPath, matchWinner, nextReadyMatch, rallyGameOf, rulesFor, startConflictMessage, tournamentMatches } from '../../lib/engine/tournament';
 import { formatTime, matchCode } from '../../lib/format';
 import { teamFill, teamName, tournamentSides } from '../../lib/teamColors';
+import { toast } from '../../lib/toast';
 import type { TeamKey, Tournament, TournamentMatch } from '../../lib/types';
 import { MatchStats } from '../report/MatchStats';
 import { Avatar } from '../ui/Avatar';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
+import { StartMatchDialog } from './StartMatchDialog';
 
 /** One side of the scoreboard: team, players (linked to their profiles) and score. */
 function SideBlock({ t, m, team, won }: { t: Tournament; m: TournamentMatch; team: TeamKey; won: boolean }) {
@@ -47,20 +50,61 @@ function SideBlock({ t, m, team, won }: { t: Tournament; m: TournamentMatch; tea
  */
 export function MatchSummary({ t, m }: { t: Tournament; m: TournamentMatch }) {
   const { isAdmin } = useAuth();
+  const { nameOf } = useData();
   const me = useScorer();
   const navigate = useNavigate();
+  const [pick, setPick] = useState<{ match: TournamentMatch; mode: 'start' | 'reopen' } | null>(null);
+  const [busy, setBusy] = useState(false);
   const flow = matchFlow(rallyGameOf(t, m));
   const winner = matchWinner(m);
   const rules = rulesFor(t, m);
+  const multi = isMultiCourt(t);
   const list = tournamentMatches(t);
   const i = list.findIndex((x) => x.id === m.id);
   const prev = list[i - 1];
   const next = list[i + 1];
-  const onCourt = liveMatch(t);
-  const upNext = nextMatch(t);
+  const hasFreeCourt = freeCourts(t).length > 0;
+  const upNext = hasFreeCourt ? nextReadyMatch(t, m.court) : null;
+  const reopenCheck = checkStartMatch(t, m);
   const minutes = m.startedAt && m.completedAt ? Math.round((m.completedAt - m.startedAt) / 60_000) : null;
   const hi = Math.max(m.scoreA, m.scoreB);
   const lo = Math.min(m.scoreA, m.scoreB);
+
+  const launch = async (target: TournamentMatch, mode: 'start' | 'reopen', court: number) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (mode === 'reopen') {
+        await resumeTournamentMatch(t, target.id, me, court, nameOf);
+      } else {
+        const ok = await startTournamentMatch(t, target.id, me, court, nameOf);
+        if (ok) navigate(`/tournaments/${t.id}/matches/${target.id}`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartNext = () => {
+    if (!upNext || busy) return;
+    const check = checkStartMatch(t, upNext);
+    if (!check.ok) return toast(startConflictMessage(t, check, nameOf), 'error');
+    if (check.reassigned) {
+      setPick({ match: upNext, mode: 'start' });
+      return;
+    }
+    void launch(upNext, 'start', check.court);
+  };
+
+  const handleReopen = () => {
+    if (busy) return;
+    if (!reopenCheck.ok) return toast(startConflictMessage(t, reopenCheck, nameOf), 'error');
+    if (reopenCheck.reassigned) {
+      setPick({ match: m, mode: 'reopen' });
+      return;
+    }
+    void launch(m, 'reopen', reopenCheck.court);
+  };
 
   return (
     <div className="space-y-4">
@@ -72,6 +116,7 @@ export function MatchSummary({ t, m }: { t: Tournament; m: TournamentMatch }) {
           <h1 className="font-score text-[2.6rem] leading-none font-black tracking-wide">{matchCode(m.order)}</h1>
           <p className="mt-1 text-sm text-muted">
             {m.kind === 'doubles' ? 'Doubles' : 'Singles'}
+            {multi ? ` · ${courtLabel(t, m.court)}` : ''}
             {m.time ? ` · ${formatTime(m.time)}` : ''}
             {rules.pointsToWin !== t.pointsToWin ? ` · game to ${rules.pointsToWin}` : ''}
           </p>
@@ -99,18 +144,13 @@ export function MatchSummary({ t, m }: { t: Tournament; m: TournamentMatch }) {
 
       {isAdmin && (
         <div className="flex flex-wrap gap-2">
-          {upNext && !onCourt && (
-            <Button
-              className="flex-1"
-              onClick={() => {
-                startTournamentMatch(t, upNext.id, me);
-                navigate(`/tournaments/${t.id}/matches/${upNext.id}`);
-              }}
-            >
+          {upNext && (
+            <Button className="flex-1" disabled={busy} onClick={handleStartNext}>
               <Play size={16} /> Start {matchCode(upNext.order)}
+              {multi ? ` · ${courtLabel(t, upNext.court)}` : ''}
             </Button>
           )}
-          <Button variant="secondary" disabled={onCourt !== null} onClick={() => resumeTournamentMatch(t, m.id, me)}>
+          <Button variant="secondary" disabled={busy || !reopenCheck.ok} onClick={handleReopen}>
             <RotateCcw size={16} /> Reopen scoring
           </Button>
         </div>
@@ -128,6 +168,16 @@ export function MatchSummary({ t, m }: { t: Tournament; m: TournamentMatch }) {
           </Link>
         )}
       </nav>
+
+      <StartMatchDialog
+        t={t}
+        match={pick?.match ?? null}
+        mode={pick?.mode ?? 'start'}
+        onPick={(court) => {
+          if (pick) void launch(pick.match, pick.mode, court);
+        }}
+        onClose={() => setPick(null)}
+      />
     </div>
   );
 }

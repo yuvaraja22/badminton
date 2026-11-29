@@ -24,7 +24,7 @@ import type {
   TournamentTeam,
   TrashEntry,
 } from '../types';
-import { DEFAULT_CONFIG, MAX_GUESTS } from '../types';
+import { DEFAULT_CONFIG, MAX_COURT_NAME, MAX_COURTS, MAX_GUESTS } from '../types';
 import { DEFAULT_TEAM_COLORS, TEAM_COLOR_KEYS } from '../teamColors';
 import { sortedMatches } from '../engine/games';
 
@@ -75,10 +75,23 @@ function toTeam(d: DocumentData | undefined, key: TeamKey): TournamentTeam {
   };
 }
 
+function toCourtNames(v: unknown): Record<string, string> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, raw] of Object.entries(v as Record<string, unknown>)) {
+    const n = Number(k);
+    if (!Number.isInteger(n) || n < 1 || n > MAX_COURTS || typeof raw !== 'string') continue;
+    const trimmed = raw.trim().slice(0, MAX_COURT_NAME);
+    if (trimmed) out[String(n)] = trimmed;
+  }
+  return out;
+}
+
 function toTournamentMatch(id: string, d: DocumentData, order: number): TournamentMatch {
   return {
     id,
     order: num(d.order, order),
+    court: Math.min(MAX_COURTS, Math.max(1, Math.round(num(d.court, 1)))),
     kind: d.kind === 'singles' ? 'singles' : 'doubles',
     a: ids(d.a),
     b: ids(d.b),
@@ -107,6 +120,8 @@ export function toTournament(id: string, d: DocumentData): Tournament {
     name: String(d.name ?? 'Tournament'),
     date: String(d.date ?? ''),
     status: d.status === 'live' || d.status === 'completed' ? d.status : 'upcoming',
+    courts: Math.min(MAX_COURTS, Math.max(1, Math.round(num(d.courts, 1)))),
+    courtNames: toCourtNames(d.courtNames),
     pointsToWin: num(d.pointsToWin, 21),
     maxPoints: num(d.maxPoints, 30),
     teams: { a: toTeam(d.teams?.a, 'a'), b: toTeam(d.teams?.b, 'b') },

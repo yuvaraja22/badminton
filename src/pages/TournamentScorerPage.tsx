@@ -11,15 +11,17 @@ import {
   startTournamentMatch,
 } from '../lib/data/mutations';
 import { useScorer } from '../lib/data/useScorer';
-import { gameState, liveMatch, maxPointsFor, rulesFor } from '../lib/engine/tournament';
+import { checkStartMatch, courtLabel, gameState, isMultiCourt, maxPointsFor, rulesFor, startConflictMessage } from '../lib/engine/tournament';
 import { formatTime, matchCode } from '../lib/format';
 import { teamFill, teamName } from '../lib/teamColors';
+import { toast } from '../lib/toast';
 import type { TeamKey, Tournament, TournamentMatch } from '../lib/types';
 import { Button } from '../components/ui/Button';
 import { Empty, Notice, Spinner } from '../components/ui/Card';
 import { Dialog } from '../components/ui/Dialog';
 import { LiveScorer } from '../components/scorer/LiveScorer';
 import { MatchSummary } from '../components/tournament/MatchSummary';
+import { StartMatchDialog } from '../components/tournament/StartMatchDialog';
 import { TargetPicker } from '../components/tournament/TargetPicker';
 
 /** Play the match to a different target, e.g. 15 or 10 when time is short. */
@@ -51,10 +53,12 @@ function TargetForm({ t, m, onDone }: { t: Tournament; m: TournamentMatch; onDon
 /** A tournament match's own page: the live scorer while it's on court, its summary once finished. */
 export default function TournamentScorerPage() {
   const { id, matchId } = useParams();
-  const { tournaments } = useData();
+  const { tournaments, nameOf } = useData();
   const { isAdmin } = useAuth();
   const me = useScorer();
   const [targetOpen, setTargetOpen] = useState(false);
+  const [startPickOpen, setStartPickOpen] = useState(false);
+  const [starting, setStarting] = useState(false);
 
   const t = tournaments?.find((x) => x.id === id);
   const m = t && matchId ? t.matches[matchId] : undefined;
@@ -75,9 +79,48 @@ export default function TournamentScorerPage() {
   if (m.status === 'completed') return <MatchSummary t={t} m={m} />;
 
   const rules = rulesFor(t, m);
-  const onCourt = liveMatch(t);
-  const courtBusy = onCourt !== null && onCourt.id !== m.id;
+  const multi = isMultiCourt(t);
+  const startCheck = m.status === 'scheduled' ? checkStartMatch(t, m) : null;
   const over = gameState(m.scoreA, m.scoreB, rules.pointsToWin, rules.maxPoints).over;
+
+  const startOn = async (court: number) => {
+    if (starting) return;
+    setStarting(true);
+    try {
+      await startTournamentMatch(t, m.id, me, court, nameOf);
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const handleStart = () => {
+    if (!startCheck || starting) return;
+    if (!startCheck.ok) {
+      toast(startConflictMessage(t, startCheck, nameOf), 'error');
+      return;
+    }
+    if (startCheck.reassigned) {
+      setStartPickOpen(true);
+      return;
+    }
+    void startOn(startCheck.court);
+  };
+
+  const startLabel = (() => {
+    if (starting) return 'Starting…';
+    if (!startCheck) return 'Start match';
+    if (!startCheck.ok) {
+      if (startCheck.reason === 'players_busy') {
+        const first = startCheck.conflicts[0];
+        return `${nameOf(first.playerId)} on ${multi ? courtLabel(t, first.match.court) : matchCode(first.match.order)}`;
+      }
+      return !multi && startCheck.live[0] ? `${matchCode(startCheck.live[0].order)} is on court` : 'All courts busy';
+    }
+    if (startCheck.reassigned) {
+      return startCheck.freeCourts.length === 1 ? `Start on ${courtLabel(t, startCheck.freeCourts[0])}` : 'Start on free court';
+    }
+    return multi ? `Start on ${courtLabel(t, m.court)}` : 'Start match';
+  })();
 
   return (
     <>
@@ -88,7 +131,7 @@ export default function TournamentScorerPage() {
             <span className="font-score text-xl leading-none font-black tracking-wide">{matchCode(m.order)}</span> · {m.kind === 'doubles' ? 'Doubles' : 'Singles'}
           </>
         }
-        subtitle={`${t.name}${m.time ? ` · ${formatTime(m.time)}` : ''}`}
+        subtitle={`${t.name}${multi ? ` · ${courtLabel(t, m.court)}` : ''}${m.time ? ` · ${formatTime(m.time)}` : ''}`}
         backTo={`/tournaments/${t.id}`}
         backLabel="Back to the tournament"
         sides={{
@@ -117,8 +160,8 @@ export default function TournamentScorerPage() {
                 </Button>
               )}
               {m.status === 'scheduled' && (
-                <Button size="lg" className="flex-1" disabled={courtBusy} onClick={() => startTournamentMatch(t, m.id, me)}>
-                  <Play size={18} /> {courtBusy ? `${matchCode(onCourt!.order)} is on court` : 'Start match'}
+                <Button size="lg" className="flex-1" disabled={starting || (startCheck !== null && !startCheck.ok)} onClick={handleStart}>
+                  <Play size={18} /> {startLabel}
                 </Button>
               )}
             </>
@@ -126,8 +169,14 @@ export default function TournamentScorerPage() {
         }
       />
       <Dialog open={targetOpen} onClose={() => setTargetOpen(false)} title="Game to">
-        {targetOpen && <TargetForm t={t} m={m} onDone={() => setTargetOpen(false)} />}
+        {targetOpen && <TargetForm key={m.id} t={t} m={m} onDone={() => setTargetOpen(false)} />}
       </Dialog>
+      <StartMatchDialog
+        t={t}
+        match={startPickOpen ? m : null}
+        onPick={(court) => void startOn(court)}
+        onClose={() => setStartPickOpen(false)}
+      />
     </>
   );
 }

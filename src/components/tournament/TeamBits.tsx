@@ -1,6 +1,6 @@
 import { useData } from '../../lib/data/context';
 import { cn } from '../../lib/cn';
-import { teamScore } from '../../lib/engine/tournament';
+import { courtLabel, teamScore } from '../../lib/engine/tournament';
 import { teamFill, teamName } from '../../lib/teamColors';
 import type { PlayerId, TeamKey, Tournament } from '../../lib/types';
 import { Badge, LiveDot } from '../ui/Badge';
@@ -8,6 +8,15 @@ import { Badge, LiveDot } from '../ui/Badge';
 /** A small dot in the team's colour (identity is never colour alone: the team name sits next to it). */
 export function TeamDot({ t, team, className }: { t: Tournament; team: TeamKey; className?: string }) {
   return <span aria-hidden className={cn('inline-block size-2.5 shrink-0 rounded-full', className)} style={{ background: teamFill(t, team) }} />;
+}
+
+/** Compact court label pill (only intended for multi-court tournaments). */
+export function CourtPill({ t, court, className }: { t: Pick<Tournament, 'courtNames'>; court: number; className?: string }) {
+  return (
+    <span className={cn('inline-flex shrink-0 items-center rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-bold tracking-wide text-ink ring-1 ring-inset ring-line', className)}>
+      {courtLabel(t, court)}
+    </span>
+  );
 }
 
 /**

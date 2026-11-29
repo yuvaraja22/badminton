@@ -1,12 +1,13 @@
+import { listJoin, matchCode } from '../format';
 import { teamName } from '../teamColors';
-import type { GameRecord, HistorySession, MatchKind, PlayerId, TeamKey, Tournament, TournamentMatch } from '../types';
+import { MAX_COURT_NAME, MAX_COURTS, type GameRecord, type HistorySession, type MatchKind, type PlayerId, type TeamKey, type Tournament, type TournamentMatch } from '../types';
 import { rallySummary, type RallyGame, type RallySummary } from './rally';
 import { buildReport, type SessionReport } from './report';
 import { maxPointsFor, type Side } from './scoring';
 
 /**
- * Team tournaments: two teams, matches set up by hand (doubles and singles), each one game to 21,
- * won by 2 and capped at 30, scored live point by point. Once finished, its matches count in the stats like a session's.
+ * Team tournaments: two teams, matches set up by hand or auto-generated (doubles and singles), each one game to 21,
+ * won by 2 and capped at 30, scored live point by point across one or more courts. Once finished, its matches count in the stats like a session's.
  */
 
 export const DEFAULT_TOURNAMENT_NAME = 'Team Tournament';
@@ -15,18 +16,145 @@ export { addPoint, gameState, maxPointsFor, rallyState, scoresOf, undoPoint, val
 
 export const sideKey = (s: Side): TeamKey => (s === 'A' ? 'a' : 'b');
 
+// ---------------------------------------------------------------- courts
+
+export function clampCourts(n: number): number {
+  return Math.min(MAX_COURTS, Math.max(1, Math.round(Number.isFinite(n) ? n : 1)));
+}
+
+export function isMultiCourt(t: Pick<Tournament, 'courts'>): boolean {
+  return t.courts > 1;
+}
+
+/** 1-based court numbers active on this tournament: [1], [1, 2], … */
+export function courtNumbers(t: Pick<Tournament, 'courts'>): number[] {
+  return Array.from({ length: clampCourts(t.courts) }, (_, i) => i + 1);
+}
+
+/** Display label for a 1-based court number: custom venue name when set, else "Court N". */
+export function courtLabel(t: Pick<Tournament, 'courtNames'>, court: number): string {
+  return t.courtNames?.[String(court)]?.trim() || `Court ${court}`;
+}
+
 /** Matches in schedule order. */
 export function tournamentMatches(t: Pick<Tournament, 'matches'>): TournamentMatch[] {
   return Object.values(t.matches).sort((x, y) => x.order - y.order || x.id.localeCompare(y.id));
 }
 
+/** All matches currently on court, sorted by court number then schedule order. */
+export function liveMatches(t: Pick<Tournament, 'matches'>): TournamentMatch[] {
+  return tournamentMatches(t)
+    .filter((m) => m.status === 'live')
+    .sort((x, y) => x.court - y.court || x.order - y.order);
+}
+
 export function liveMatch(t: Pick<Tournament, 'matches'>): TournamentMatch | null {
-  return tournamentMatches(t).find((m) => m.status === 'live') ?? null;
+  return liveMatches(t)[0] ?? null;
+}
+
+export function liveMatchOnCourt(t: Pick<Tournament, 'matches'>, court: number): TournamentMatch | null {
+  return liveMatches(t).find((m) => m.court === court) ?? null;
+}
+
+/** Active courts (1..t.courts) that don't currently have a live match. */
+export function freeCourts(t: Pick<Tournament, 'courts' | 'matches'>): number[] {
+  const busy = new Set(liveMatches(t).map((m) => m.court));
+  return courtNumbers(t).filter((c) => !busy.has(c));
+}
+
+export interface LivePlayerConflict {
+  playerId: PlayerId;
+  match: TournamentMatch;
+}
+
+/** Players from `players` who are currently playing in another live match. */
+export function livePlayerConflicts(t: Pick<Tournament, 'matches'>, players: PlayerId[], excludeMatchId?: string): LivePlayerConflict[] {
+  const out: LivePlayerConflict[] = [];
+  const seen = new Set<PlayerId>();
+  const live = liveMatches(t).filter((m) => m.id !== excludeMatchId);
+  for (const playerId of players) {
+    if (seen.has(playerId)) continue;
+    const match = live.find((m) => m.a.includes(playerId) || m.b.includes(playerId));
+    if (match) {
+      seen.add(playerId);
+      out.push({ playerId, match });
+    }
+  }
+  return out;
+}
+
+export type StartCheck =
+  | { ok: true; court: number; reassigned: boolean; freeCourts: number[] }
+  | { ok: false; reason: 'players_busy'; conflicts: LivePlayerConflict[] }
+  | { ok: false; reason: 'all_courts_busy'; live: TournamentMatch[] };
+
+/**
+ * Whether a match can go on court right now:
+ * - Blocks if any of its players is already live on another court.
+ * - Blocks if every active court already has a live match.
+ * - Uses its assigned court when free; otherwise flags `reassigned: true` with the available free court(s).
+ */
+export function checkStartMatch(t: Pick<Tournament, 'courts' | 'matches'>, m: TournamentMatch): StartCheck {
+  const conflicts = livePlayerConflicts(t, [...m.a, ...m.b], m.id);
+  if (conflicts.length > 0) return { ok: false, reason: 'players_busy', conflicts };
+  const free = freeCourts(t);
+  if (free.length === 0) return { ok: false, reason: 'all_courts_busy', live: liveMatches(t) };
+  if (free.includes(m.court)) return { ok: true, court: m.court, reassigned: false, freeCourts: free };
+  return { ok: true, court: free[0], reassigned: true, freeCourts: free };
+}
+
+/** Human-readable reason why a match can't start (or reopen) right now. */
+export function startConflictMessage(
+  t: Pick<Tournament, 'courts' | 'courtNames'>,
+  check: Extract<StartCheck, { ok: false }>,
+  nameOf: (id: PlayerId) => string,
+): string {
+  const multi = isMultiCourt(t);
+  if (check.reason === 'players_busy') {
+    const byMatch = new Map<string, { match: TournamentMatch; names: string[] }>();
+    for (const c of check.conflicts) {
+      const entry = byMatch.get(c.match.id) ?? { match: c.match, names: [] };
+      entry.names.push(nameOf(c.playerId));
+      byMatch.set(c.match.id, entry);
+    }
+    const groups = [...byMatch.values()];
+    if (groups.length === 1) {
+      const { match, names } = groups[0];
+      const verb = names.length === 1 ? 'is' : 'are';
+      const where = multi ? ` on ${courtLabel(t, match.court)}` : '';
+      return `${listJoin(names)} ${verb} still playing ${matchCode(match.order)}${where}. Finish it first.`;
+    }
+    const parts = groups.map(({ match, names }) => `${listJoin(names)} (${matchCode(match.order)})`);
+    return `${listJoin(parts)} are already on court. Finish those matches first.`;
+  }
+  if (!multi && check.live[0]) {
+    return `${matchCode(check.live[0].order)} is still on court. Finish it first.`;
+  }
+  return `All ${t.courts} courts are busy. Finish a live match first.`;
 }
 
 /** The first match not played yet. */
 export function nextMatch(t: Pick<Tournament, 'matches'>): TournamentMatch | null {
   return tournamentMatches(t).find((m) => m.status === 'scheduled') ?? null;
+}
+
+/**
+ * The next scheduled match that can actually start (none of its players are currently live).
+ * When `preferredCourt` is free, prefers a scheduled match assigned to that court first.
+ */
+export function nextReadyMatch(t: Pick<Tournament, 'courts' | 'matches'>, preferredCourt?: number): TournamentMatch | null {
+  const free = freeCourts(t);
+  const ready = tournamentMatches(t).filter((m) => m.status === 'scheduled' && livePlayerConflicts(t, [...m.a, ...m.b], m.id).length === 0);
+  if (!ready.length) return null;
+  if (preferredCourt !== undefined && free.includes(preferredCourt)) {
+    const onPreferred = ready.find((m) => m.court === preferredCourt);
+    if (onPreferred) return onPreferred;
+  }
+  if (free.length > 0) {
+    const onFree = ready.find((m) => free.includes(m.court));
+    if (onFree) return onFree;
+  }
+  return ready[0];
 }
 
 // ---------------------------------------------------------------- scoring
@@ -167,12 +295,165 @@ export function checkMatch(t: Pick<Tournament, 'teams'>, kind: MatchKind, a: Pla
   return null;
 }
 
-/** Players of a match who also play the match right before it in the schedule. */
-export function backToBack(t: Pick<Tournament, 'matches'>, order: number, players: PlayerId[]): PlayerId[] {
-  const before = tournamentMatches(t).filter((m) => m.order < order).at(-1);
-  if (!before) return [];
-  const prev = new Set([...before.a, ...before.b]);
-  return players.filter((id) => prev.has(id));
+/**
+ * Group matches in schedule order into simultaneous waves: a new wave starts whenever a court is
+ * already taken in the current wave or any player in the match is already playing in that wave.
+ */
+export function scheduleWaves<T extends { court: number; a: PlayerId[]; b: PlayerId[] }>(matches: T[], courts: number): T[][] {
+  const cap = clampCourts(courts);
+  if (cap <= 1) return matches.map((m) => [m]);
+  const waves: T[][] = [];
+  let wave: T[] = [];
+  let usedCourts = new Set<number>();
+  let usedPlayers = new Set<PlayerId>();
+  for (const m of matches) {
+    const players = [...m.a, ...m.b];
+    const clash = wave.length >= cap || usedCourts.has(m.court) || players.some((p) => usedPlayers.has(p));
+    if (clash && wave.length > 0) {
+      waves.push(wave);
+      wave = [];
+      usedCourts = new Set();
+      usedPlayers = new Set();
+    }
+    wave.push(m);
+    usedCourts.add(m.court);
+    for (const p of players) usedPlayers.add(p);
+  }
+  if (wave.length > 0) waves.push(wave);
+  return waves;
+}
+
+/** Group matches purely by court slots (doesn't split on shared players), used to spot untimed overlaps. */
+function courtSlotWaves<T extends { court: number }>(matches: T[], courts: number): T[][] {
+  const cap = clampCourts(courts);
+  if (cap <= 1) return matches.map((m) => [m]);
+  const waves: T[][] = [];
+  let wave: T[] = [];
+  let usedCourts = new Set<number>();
+  for (const m of matches) {
+    if (wave.length > 0 && (wave.length >= cap || usedCourts.has(m.court))) {
+      waves.push(wave);
+      wave = [];
+      usedCourts = new Set();
+    }
+    wave.push(m);
+    usedCourts.add(m.court);
+  }
+  if (wave.length > 0) waves.push(wave);
+  return waves;
+}
+
+export interface ScheduledOverlap {
+  match: TournamentMatch;
+  players: PlayerId[];
+}
+
+/**
+ * Matches on a *different* court that overlap this slot and share at least one player.
+ * Ignores already-completed matches. Uses match times when set (within one match duration,
+ * midnight-wrap aware), or court-slot waves when untimed.
+ */
+export function scheduledOverlaps(
+  t: Pick<Tournament, 'courts' | 'matches' | 'schedule'>,
+  candidate: { id?: string; order: number; court: number; time: string | null; players: PlayerId[] },
+): ScheduledOverlap[] {
+  if (t.courts <= 1 || candidate.players.length === 0) return [];
+  const playerSet = new Set(candidate.players);
+  const minGap = Math.max(1, t.schedule.minutes || 15);
+  const all = tournamentMatches(t).filter((m) => m.id !== candidate.id && m.status !== 'completed');
+
+  let peers: TournamentMatch[];
+  if (candidate.time) {
+    peers = all.filter((m) => m.court !== candidate.court && m.time !== null && Math.abs(minutesBetween(m.time, candidate.time!)) < minGap);
+  } else {
+    type SlotEntry = { kind: 'candidate'; order: number; court: number } | { kind: 'match'; order: number; court: number; m: TournamentMatch };
+    const untimed: SlotEntry[] = all
+      .filter((m) => m.time === null)
+      .map((m) => ({ kind: 'match' as const, order: m.order, court: m.court, m }));
+    untimed.push({ kind: 'candidate', order: candidate.order, court: candidate.court });
+    untimed.sort((x, y) => x.order - y.order || (x.kind === 'candidate' ? -1 : 1));
+    const wave = courtSlotWaves(untimed, t.courts).find((w) => w.some((e) => e.kind === 'candidate')) ?? [];
+    peers = wave.flatMap((e) => (e.kind === 'match' && e.court !== candidate.court ? [e.m] : []));
+  }
+
+  const out: ScheduledOverlap[] = [];
+  for (const m of peers) {
+    const shared = [...new Set([...m.a, ...m.b])].filter((p) => playerSet.has(p));
+    if (shared.length > 0) out.push({ match: m, players: shared });
+  }
+  return out;
+}
+
+export interface BackToBackResult {
+  players: PlayerId[];
+  matches: TournamentMatch[];
+}
+
+/**
+ * Players (and matches) from the immediately preceding match (1 court) or preceding wave (multi-court).
+ * On timed multi-court schedules, handles staggered court start times (any earlier match within one
+ * match-duration window of the nearest preceding match, plus the previous match on the same court)
+ * and midnight rollover.
+ */
+export function backToBackDetails(
+  t: Pick<Tournament, 'matches'> & Partial<Pick<Tournament, 'courts' | 'schedule'>>,
+  order: number,
+  players: PlayerId[],
+  options?: { id?: string; court?: number; time?: string | null },
+): BackToBackResult {
+  if (players.length === 0) return { players: [], matches: [] };
+  const courts = t.courts ?? 1;
+  const all = tournamentMatches(t).filter((m) => m.id !== options?.id);
+  if (courts <= 1) {
+    const before = all.filter((m) => m.order < order).at(-1);
+    if (!before) return { players: [], matches: [] };
+    const prev = new Set([...before.a, ...before.b]);
+    const hit = [...new Set(players)].filter((id) => prev.has(id));
+    return hit.length ? { players: hit, matches: [before] } : { players: [], matches: [] };
+  }
+
+  const minGap = Math.max(1, t.schedule?.minutes || 15);
+  const court = options?.court ?? 1;
+  let prevWave: TournamentMatch[] = [];
+  if (options?.time) {
+    const earlier = all
+      .filter((m) => m.time !== null)
+      .map((m) => ({ m, gap: minutesBetween(m.time!, options.time!) }))
+      .filter(({ m, gap }) => (m.court === court ? gap > 0 : gap >= minGap));
+    if (earlier.length > 0) {
+      const nearestGap = Math.min(...earlier.map((e) => e.gap));
+      prevWave = earlier.filter((e) => e.gap < nearestGap + minGap).map((e) => e.m);
+    }
+  } else {
+    type SlotEntry = { kind: 'candidate'; order: number; court: number } | { kind: 'match'; order: number; court: number; m: TournamentMatch };
+    const entries: SlotEntry[] = all.map((m) => ({ kind: 'match' as const, order: m.order, court: m.court, m }));
+    entries.push({ kind: 'candidate', order, court });
+    entries.sort((x, y) => x.order - y.order || (x.kind === 'candidate' ? -1 : 1));
+    const waves = courtSlotWaves(entries, courts);
+    const idx = waves.findIndex((w) => w.some((e) => e.kind === 'candidate'));
+    if (idx > 0) prevWave = waves[idx - 1].flatMap((e) => (e.kind === 'match' ? [e.m] : []));
+  }
+
+  const hitPlayers: PlayerId[] = [];
+  const hitMatches = new Set<TournamentMatch>();
+  for (const id of new Set(players)) {
+    const found = prevWave.filter((m) => m.a.includes(id) || m.b.includes(id));
+    if (found.length > 0) {
+      hitPlayers.push(id);
+      for (const m of found) hitMatches.add(m);
+    }
+  }
+  return { players: hitPlayers, matches: [...hitMatches] };
+}
+
+/** Players of a match who also play the match (or wave) right before it in the schedule. */
+export function backToBack(
+  t: Pick<Tournament, 'matches'> & Partial<Pick<Tournament, 'courts' | 'schedule'>>,
+  order: number,
+  players: PlayerId[],
+  options?: { id?: string; court?: number; time?: string | null },
+): PlayerId[] {
+  return backToBackDetails(t, order, players, options).players;
 }
 
 /** Scheduled matches a player is in for a given team (blocks taking them off that team). */
@@ -193,23 +474,245 @@ export function addMinutes(hhmm: string, minutes: number): string {
   return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
 }
 
-/** Minutes from one time to another, e.g. "19:00" → "19:20" is 20. */
+/**
+ * Signed minutes from `from` to `to`, normalized to the shortest direction around a 24h clock
+ * (-720, +720], so "23:50" → "00:05" is +15 and "19:00" → "19:20" is +20.
+ */
 export function minutesBetween(from: string, to: string): number {
-  return toMinutes(to) - toMinutes(from);
+  let diff = toMinutes(to) - toMinutes(from);
+  if (diff > 720) diff -= 1440;
+  else if (diff <= -720) diff += 1440;
+  return diff;
 }
 
-/** Times for `count` matches from a start time, `minutes` apart. */
+/** Latest time in `times`, anchored to `anchor` (e.g. schedule start) so post-midnight times rank later. */
+function latestTime(times: (string | null)[], anchor: string | null): string | null {
+  const valid = times.filter((x): x is string => Boolean(x));
+  if (!valid.length) return null;
+  const base = toMinutes(anchor ?? valid[0]);
+  const rel = (t: string) => (toMinutes(t) - base + 1440) % 1440;
+  return valid.reduce((best, cur) => (rel(cur) >= rel(best) ? cur : best));
+}
+
+/** Times for `count` sequential matches from a start time, `minutes` apart. */
 export function fillTimes(start: string, minutes: number, count: number): string[] {
   return Array.from({ length: count }, (_, i) => addMinutes(start, i * minutes));
 }
 
-/** A sensible time for a match added at the end: after the last timed match, or the start time. */
-export function nextTime(t: Pick<Tournament, 'matches' | 'schedule'>): string | null {
-  const last = tournamentMatches(t)
-    .filter((m) => m.time)
-    .at(-1);
-  if (last?.time) return addMinutes(last.time, t.schedule.minutes);
+/** Times for a list of matches across `courts`: simultaneous non-clashing waves share a start time. */
+export function fillScheduleTimes(start: string, minutes: number, matches: Pick<TournamentMatch, 'court' | 'a' | 'b'>[], courts = 1): string[] {
+  if (courts <= 1) return fillTimes(start, minutes, matches.length);
+  const out: string[] = [];
+  const waves = scheduleWaves(matches, courts);
+  waves.forEach((wave, w) => {
+    const time = addMinutes(start, w * minutes);
+    for (let i = 0; i < wave.length; i++) out.push(time);
+  });
+  return out;
+}
+
+/** Suggested court and time for the next match added to the end of the schedule. */
+export function nextSlot(t: Pick<Tournament, 'matches' | 'schedule'> & Partial<Pick<Tournament, 'courts'>>): { court: number; time: string | null } {
+  const courts = clampCourts(t.courts ?? 1);
+  const list = tournamentMatches(t);
+  const latestAll = latestTime(
+    list.map((m) => m.time),
+    t.schedule.start,
+  );
+  if (courts <= 1) {
+    return { court: 1, time: latestAll ? addMinutes(latestAll, t.schedule.minutes) : t.schedule.start };
+  }
+  if (list.length === 0) return { court: 1, time: t.schedule.start };
+  const lastWave = scheduleWaves(list, courts).at(-1) ?? [];
+  const usedCourts = new Set(lastWave.map((m) => m.court));
+  const openCourt = Array.from({ length: courts }, (_, i) => i + 1).find((c) => !usedCourts.has(c));
+  if (openCourt !== undefined) {
+    const waveTime = latestTime(
+      lastWave.map((m) => m.time),
+      t.schedule.start,
+    );
+    if (waveTime) return { court: openCourt, time: waveTime };
+    return { court: openCourt, time: latestAll ? addMinutes(latestAll, t.schedule.minutes) : t.schedule.start };
+  }
+  return { court: 1, time: latestAll ? addMinutes(latestAll, t.schedule.minutes) : t.schedule.start };
+}
+
+/** A sensible time for a match added at the end: fills the current wave on multi-court, or advances after the latest timed match. */
+export function nextTime(t: Pick<Tournament, 'matches' | 'schedule'> & Partial<Pick<Tournament, 'courts'>>): string | null {
+  return nextSlot(t).time;
+}
+
+/** Start time for a brand-new wave appended after existing matches (e.g. from "Create matches"). */
+export function nextWaveTime(t: Pick<Tournament, 'matches' | 'schedule'>): string | null {
+  const latest = latestTime(
+    tournamentMatches(t).map((m) => m.time),
+    t.schedule.start,
+  );
+  if (latest) return addMinutes(latest, t.schedule.minutes);
   return t.schedule.start;
+}
+
+// ---------------------------------------------------------------- mutation planners (pure, tested)
+
+export function cleanCourtNames(
+  raw: Record<string, string> | undefined,
+  courts: number,
+  historical?: Record<string, string>,
+  keepHistorical?: Set<number>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (let c = 1; c <= courts; c++) {
+    const label = raw?.[String(c)]?.trim().slice(0, MAX_COURT_NAME);
+    if (label) out[String(c)] = label;
+  }
+  if (historical && keepHistorical) {
+    for (const c of keepHistorical) {
+      if (c > courts) {
+        const label = historical[String(c)]?.trim().slice(0, MAX_COURT_NAME);
+        if (label) out[String(c)] = label;
+      }
+    }
+  }
+  return out;
+}
+
+export type StartValidation = { ok: true; court: number; match: TournamentMatch } | { ok: false; message: string };
+
+/** Server-fresh validation before putting a match on court (used inside Firestore transactions too). */
+export function validateMatchStart(
+  t: Pick<Tournament, 'courts' | 'courtNames' | 'matches'>,
+  matchId: string,
+  requestedCourt: number | undefined,
+  mode: 'start' | 'reopen',
+  nameOf: (id: PlayerId) => string = (id) => id,
+): StartValidation {
+  const match = t.matches[matchId];
+  if (!match) return { ok: false, message: 'Match not found.' };
+  if (match.status === 'live') return { ok: false, message: `${matchCode(match.order)} is already on court.` };
+  if (mode === 'start' && match.status !== 'scheduled') return { ok: false, message: `${matchCode(match.order)} has already been played.` };
+  if (mode === 'reopen' && match.status !== 'completed') return { ok: false, message: `${matchCode(match.order)} isn't finished yet.` };
+  const check = checkStartMatch(t, match);
+  if (!check.ok) return { ok: false, message: startConflictMessage(t, check, nameOf) };
+  const targetCourt = requestedCourt !== undefined ? clampCourts(requestedCourt) : check.court;
+  if (!check.freeCourts.includes(targetCourt)) {
+    const blocker = liveMatchOnCourt(t, targetCourt);
+    return {
+      ok: false,
+      message: blocker
+        ? `${courtLabel(t, targetCourt)} is already playing ${matchCode(blocker.order)}. Pick another court.`
+        : `${courtLabel(t, targetCourt)} isn't available.`,
+    };
+  }
+  return { ok: true, court: targetCourt, match };
+}
+
+export type DetailsUpdatePlan =
+  | { ok: false; liveRemoved: TournamentMatch[]; message: string }
+  | { ok: true; courts: number; courtNames: Record<string, string>; reassigned: Record<string, number> };
+
+/**
+ * Plan updating court count and labels:
+ * - Blocks if any live match is on a court > newCourts.
+ * - Preserves historical custom names for completed matches on removed courts.
+ * - Reassigns any scheduled match with `court > newCourts` to the least-conflicting active court
+ *   (avoiding same-time same-court collisions first, then balancing scheduled load across courts).
+ */
+export function planDetailsUpdate(
+  t: Pick<Tournament, 'courts' | 'courtNames' | 'matches' | 'schedule'>,
+  patch: { courts: number; courtNames?: Record<string, string> },
+): DetailsUpdatePlan {
+  const courts = clampCourts(patch.courts);
+  const liveRemoved = liveMatches(t).filter((m) => m.court > courts);
+  if (liveRemoved.length > 0) {
+    return {
+      ok: false,
+      liveRemoved,
+      message: `Finish ${listJoin(liveRemoved.map((m) => `${matchCode(m.order)} (${courtLabel(t, m.court)})`))} before reducing to ${courts} ${courts === 1 ? 'court' : 'courts'}.`,
+    };
+  }
+  const completedCourts = new Set(Object.values(t.matches).filter((m) => m.status === 'completed').map((m) => m.court));
+  const courtNames = cleanCourtNames(patch.courtNames, courts, t.courtNames, completedCourts);
+
+  const minGap = Math.max(1, t.schedule.minutes || 15);
+  const scheduled = tournamentMatches(t).filter((m) => m.status === 'scheduled');
+  const stayingByCourt = new Map<number, TournamentMatch[]>();
+  for (let c = 1; c <= courts; c++) stayingByCourt.set(c, []);
+  for (const m of scheduled) {
+    if (m.court <= courts) stayingByCourt.get(m.court)!.push(m);
+  }
+
+  const reassigned: Record<string, number> = {};
+  for (const m of scheduled) {
+    if (m.court <= courts) continue;
+    let bestCourt = 1;
+    let bestCollisions = Infinity;
+    let bestLoad = Infinity;
+    for (let c = 1; c <= courts; c++) {
+      const existing = stayingByCourt.get(c)!;
+      const collisions = m.time ? existing.filter((x) => x.time && Math.abs(minutesBetween(x.time, m.time!)) < minGap).length : 0;
+      const load = existing.length;
+      if (collisions < bestCollisions || (collisions === bestCollisions && load < bestLoad)) {
+        bestCourt = c;
+        bestCollisions = collisions;
+        bestLoad = load;
+      }
+    }
+    reassigned[m.id] = bestCourt;
+    stayingByCourt.get(bestCourt)!.push(m);
+  }
+  return { ok: true, courts, courtNames, reassigned };
+}
+
+export type MoveMatchPlan =
+  | { ok: false; reason: string }
+  | { ok: true; fields: Record<string, unknown> };
+
+/**
+ * Plan swapping a match with the adjacent match (-1 or +1).
+ * In unified view (`withinCourt === undefined`), swaps order, time, and court — and aborts cleanly
+ * if swapping courts would move an actively live match onto a different court.
+ * In single-court filtered view, swaps order and time within that court.
+ */
+export function planMoveMatch(t: Pick<Tournament, 'matches'>, matchId: string, dir: -1 | 1, withinCourt?: number): MoveMatchPlan {
+  const all = tournamentMatches(t);
+  const list = withinCourt !== undefined ? all.filter((m) => m.court === withinCourt) : all;
+  const i = list.findIndex((m) => m.id === matchId);
+  const other = list[i + dir];
+  if (i < 0 || !other) return { ok: false, reason: '' };
+  const m = list[i];
+  if (withinCourt === undefined && m.court !== other.court && (m.status === 'live' || other.status === 'live')) {
+    const liveOne = m.status === 'live' ? m : other;
+    return { ok: false, reason: `Finish ${matchCode(liveOne.order)} before swapping it with another court.` };
+  }
+  const fields: Record<string, unknown> = {
+    [`matches.${m.id}.order`]: other.order,
+    [`matches.${other.id}.order`]: m.order,
+    [`matches.${m.id}.time`]: other.time,
+    [`matches.${other.id}.time`]: m.time,
+  };
+  if (withinCourt === undefined && m.court !== other.court) {
+    fields[`matches.${m.id}.court`] = other.court;
+    fields[`matches.${other.id}.court`] = m.court;
+  }
+  return { ok: true, fields };
+}
+
+export type TimeShiftScope = 'none' | 'court' | 'all';
+
+/** Plan time updates when changing one match's time and optionally shifting later matches. */
+export function planTimeShift(t: Pick<Tournament, 'matches'>, matchId: string, time: string | null, shift: TimeShiftScope = 'none'): Record<string, string | null> {
+  const target = t.matches[matchId];
+  if (!target) return {};
+  const out: Record<string, string | null> = { [matchId]: time };
+  if (shift !== 'none' && time && target.time) {
+    const delta = minutesBetween(target.time, time);
+    for (const m of tournamentMatches(t)) {
+      if (m.order > target.order && m.time && (shift === 'all' || m.court === target.court)) {
+        out[m.id] = addMinutes(m.time, delta);
+      }
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- stats

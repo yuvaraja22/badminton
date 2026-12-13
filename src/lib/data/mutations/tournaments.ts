@@ -22,7 +22,7 @@ import { DEFAULT_TEAM_COLORS } from '../../teamColors';
 import { toast } from '../../toast';
 import type { EditEntry, MatchKind, PlayerId, ScorerInfo, ServeSide, TeamKey, Tournament, TournamentMatch, TournamentTeam } from '../../types';
 import { toTournament } from '../convert';
-import { auctionsCol, describe, editEntry, editor, run, tournamentsCol, tracked, trashCol, under } from './core';
+import { describe, editEntry, editor, groupRefs, run, tracked, under } from './core';
 import { cleanupAuctionSealedBids } from './auctions';
 
 export type { TimeShiftScope };
@@ -39,14 +39,16 @@ function isNetworkUnavailable(e: unknown): boolean {
 }
 
 function saveTournament(id: string, fields: Record<string, unknown>, what: string, edits: EditEntry[] = []) {
-  run(updateDoc(doc(tournamentsCol, id), { ...fields, ...(edits.length ? { edits: arrayUnion(...edits) } : {}), updatedAt: Date.now() }), what);
+  const { tournaments } = groupRefs();
+  run(updateDoc(doc(tournaments, id), { ...fields, ...(edits.length ? { edits: arrayUnion(...edits) } : {}), updatedAt: Date.now() }), what);
 }
 
 const scoreOf = (m: Pick<TournamentMatch, 'scoreA' | 'scoreB'>) => `${m.scoreA}–${m.scoreB}`;
 
 /** A new tournament with two empty teams (blue vs orange). Returns its id. */
 export function createTournament(input: { name: string; date: string; courts?: number; courtNames?: Record<string, string>; invited?: PlayerId[] }): string {
-  const ref = doc(tournamentsCol);
+  const { tournaments } = groupRefs();
+  const ref = doc(tournaments);
   const now = Date.now();
   const courts = clampCourts(input.courts ?? 1);
   const data: Omit<Tournament, 'id'> = {
@@ -113,7 +115,8 @@ export async function updateTournamentDetails(
       return false;
     }
   }
-  const ref = doc(tournamentsCol, t.id);
+  const { tournaments } = groupRefs();
+  const ref = doc(tournaments, t.id);
   try {
     await tracked(
       runTransaction(db, async (tx) => {
@@ -147,13 +150,14 @@ export async function updateTournamentDetails(
 
 /** Move the tournament to Recently deleted (Admin page) for 30 days; it leaves the stats straight away. */
 export function deleteTournament(t: Tournament) {
+  const refs = groupRefs();
   const { id, ...data } = t;
   const batch = writeBatch(db);
-  batch.set(doc(trashCol, id), { kind: 'tournament', title: t.name, date: t.date, data, deletedAt: Date.now(), deletedBy: editor().name });
-  batch.delete(doc(tournamentsCol, id));
-  batch.delete(doc(auctionsCol, id));
+  batch.set(doc(refs.trash, id), { kind: 'tournament', title: t.name, date: t.date, data, deletedAt: Date.now(), deletedBy: editor().name });
+  batch.delete(doc(refs.tournaments, id));
+  batch.delete(doc(refs.auctions, id));
   run(
-    batch.commit().then(() => cleanupAuctionSealedBids(id).catch(() => {})),
+    batch.commit().then(() => cleanupAuctionSealedBids(id, refs.target).catch(() => {})),
     'Deleting the tournament',
   );
 }
@@ -311,7 +315,7 @@ export async function startTournamentMatch(
   };
 
   if (isOffline()) return fallback();
-  const ref = doc(tournamentsCol, t.id);
+  const ref = doc(groupRefs().tournaments, t.id);
   try {
     await tracked(
       runTransaction(db, async (tx) => {
@@ -403,7 +407,7 @@ export async function resumeTournamentMatch(
   };
 
   if (isOffline()) return fallback();
-  const ref = doc(tournamentsCol, t.id);
+  const ref = doc(groupRefs().tournaments, t.id);
   try {
     await tracked(
       runTransaction(db, async (tx) => {

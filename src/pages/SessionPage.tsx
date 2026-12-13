@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ChevronLeft, CircleStop, MoreVertical, Pencil, RotateCcw, Trash2 } from 'lucide-react';
-import { useAuth, useData } from '../lib/data/context';
+import { useAuth, useData, useGroup } from '../lib/data/context';
 import { completeSession, deleteSession, reopenSession, updateSessionDetails } from '../lib/data/mutations';
 import { useSession } from '../lib/data/useSession';
 import { newPlayersFor } from '../lib/engine/alltime';
@@ -116,6 +116,7 @@ export default function SessionPage() {
   const { id } = useParams();
   const { session, loading, error } = useSession(id);
   const { isAdmin } = useAuth();
+  const { href } = useGroup();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [dialog, setDialog] = useState<'end' | 'edit' | 'delete' | null>(null);
@@ -125,7 +126,7 @@ export default function SessionPage() {
   if (!session) {
     return (
       <Empty title="Session not found">
-        It may have been deleted. <Link to="/sessions" className="font-semibold underline">See all sessions</Link>
+        It may have been deleted. <Link to={href('/sessions')} className="font-semibold underline">See all sessions</Link>
       </Empty>
     );
   }
@@ -147,7 +148,7 @@ export default function SessionPage() {
 
   return (
     <div>
-      <Link to="/sessions" className="mb-2 inline-flex items-center gap-1 rounded-full py-1 pr-3 text-sm font-semibold text-muted hover:text-ink">
+      <Link to={href('/sessions')} className="mb-2 inline-flex items-center gap-1 rounded-full py-1 pr-3 text-sm font-semibold text-muted hover:text-ink">
         <ChevronLeft size={16} /> Sessions
       </Link>
       <div className="mb-4 flex items-start justify-between gap-3">
@@ -227,7 +228,7 @@ export default function SessionPage() {
               onClick={() => {
                 deleteSession(session);
                 setDialog(null);
-                navigate('/sessions');
+                navigate(href('/sessions'));
                 toast('Session deleted. Admins can restore it from the Admin page for 30 days.');
               }}
             >

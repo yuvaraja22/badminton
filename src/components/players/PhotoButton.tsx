@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Camera } from 'lucide-react';
-import { useAuth } from '../../lib/data/context';
+import { useAuth, useGroup } from '../../lib/data/context';
 import { updatePlayer } from '../../lib/data/mutations';
 import { toast } from '../../lib/toast';
 import type { Player } from '../../lib/types';
@@ -11,8 +11,9 @@ import { PhotoCropper } from './PhotoCropper';
 /** A player's photo. Admins (and the player themselves, once linked) tap it to pick a new one. */
 export function PhotoButton({ player, size = 64, className }: { player: Player; size?: number; className?: string }) {
   const { isAdmin, playerId } = useAuth();
+  const { archived } = useGroup();
   const [src, setSrc] = useState<string | null>(null);
-  if (!isAdmin && playerId !== player.id) return <Avatar name={player.name} photo={player.photo} size={size} className={className} />;
+  if (archived || (!isAdmin && playerId !== player.id)) return <Avatar name={player.name} photo={player.photo} size={size} className={className} />;
 
   const close = () => {
     if (src) URL.revokeObjectURL(src);

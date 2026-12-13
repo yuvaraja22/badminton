@@ -3,6 +3,7 @@ export * from './admin';
 export * from './auctions';
 export * from './backup';
 export * from './events';
+export * from './groups';
 export * from './players';
 export * from './sessions';
 export * from './tournaments';

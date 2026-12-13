@@ -1,7 +1,7 @@
 import { Link } from 'react-router';
 import { ChevronRight, Swords } from 'lucide-react';
 import { cn } from '../../lib/cn';
-import { useData } from '../../lib/data/context';
+import { useData, useGroup } from '../../lib/data/context';
 import { courtLabel, isMultiCourt, liveMatches, nextMatch, nextReadyMatch } from '../../lib/engine/tournament';
 import { formatTime, matchCode, shortDate } from '../../lib/format';
 import type { Tournament } from '../../lib/types';
@@ -12,11 +12,12 @@ import { TeamScoreBar } from './TeamBits';
 /** Home page card for a live or upcoming tournament: the team score, what's on court and what's next. */
 export function TournamentCard({ t }: { t: Tournament }) {
   const { nameOf } = useData();
+  const { href: groupUrl } = useGroup();
   const liveList = liveMatches(t);
   const multi = isMultiCourt(t);
   const next = nextReadyMatch(t) ?? nextMatch(t);
   const names = (ids: string[]) => ids.map(nameOf).join(' & ');
-  const href = liveList.length === 1 ? `/tournaments/${t.id}/matches/${liveList[0].id}` : `/tournaments/${t.id}`;
+  const href = groupUrl(liveList.length === 1 ? `/tournaments/${t.id}/matches/${liveList[0].id}` : `/tournaments/${t.id}`);
 
   return (
     <Link to={href} className="group block">

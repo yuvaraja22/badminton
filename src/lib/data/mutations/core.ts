@@ -1,9 +1,12 @@
-import { collection, doc, FieldPath, type WriteBatch } from 'firebase/firestore';
-import { auth, db } from '../../firebase';
+import { FieldPath, type DocumentReference, type WriteBatch } from 'firebase/firestore';
+import { auth } from '../../firebase';
 import { trackWrite } from '../../sync';
 import { toast } from '../../toast';
 import type { EditEntry, ScorerInfo, Session } from '../../types';
 import { toHistory } from '../convert';
+import { groupRefs, type GroupTarget } from '../groupScope';
+
+export { groupRefs, type GroupTarget };
 
 /**
  * Writes are admin-only (enforced by firestore.rules), apart from a linked player's own profile and RSVP
@@ -12,21 +15,9 @@ import { toHistory } from '../convert';
  * until the server confirms it, for the Offline / Saving… indicator (see sync.ts).
  */
 
-export const playersCol = collection(db, 'players');
-export const sessionsCol = collection(db, 'sessions');
-export const eventsCol = collection(db, 'events');
-export const tournamentsCol = collection(db, 'tournaments');
-export const auctionsCol = collection(db, 'auctions');
-export const linksCol = collection(db, 'links');
-export const claimsCol = collection(db, 'claims');
-export const trashCol = collection(db, 'trash');
-export const adminsCol = collection(db, 'admins');
-export const historyRef = doc(db, 'meta', 'history');
-export const configRef = doc(db, 'meta', 'config');
-
 export function describe(e: unknown): string {
   const code = (e as { code?: string })?.code;
-  if (code === 'permission-denied') return 'only admins can make changes';
+  if (code === 'permission-denied') return 'only admins can make changes (or this group is archived)';
   return (e as Error)?.message ?? String(e);
 }
 
@@ -56,7 +47,7 @@ export function editEntry(match: number | null, text: string): EditEntry {
 }
 
 /** Keep a completed session's compact copy in meta/history in step with the session (same batch). */
-export function putHistory(batch: WriteBatch, session: Session) {
+export function putHistory(batch: WriteBatch, session: Session, historyRef: DocumentReference = groupRefs().historyRef) {
   batch.set(historyRef, { sessions: { [session.id]: toHistory(session) } }, { mergeFields: [new FieldPath('sessions', session.id)] });
 }
 

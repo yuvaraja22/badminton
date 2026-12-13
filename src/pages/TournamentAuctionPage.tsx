@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { Check, ChevronLeft, Gavel } from 'lucide-react';
-import { useAuth, useData } from '../lib/data/context';
+import { useAuth, useData, useGroup } from '../lib/data/context';
 import { useAuction } from '../lib/data/useAuction';
 import { tournamentMatches } from '../lib/engine/tournament';
 import { AuctionRoom } from '../components/auction/AuctionRoom';
@@ -13,6 +13,7 @@ export default function TournamentAuctionPage() {
   const { id } = useParams();
   const { tournaments, ready, connectionError } = useData();
   const { isAdmin } = useAuth();
+  const { href } = useGroup();
   const { auction, loading, wasCancelled, error } = useAuction(id);
   // Track which finalized run the admin chose to re-run so finishing a second auction still shows "Auction complete".
   const [restartedRunId, setRestartedRunId] = useState<string | null>(null);
@@ -24,7 +25,7 @@ export default function TournamentAuctionPage() {
     return (
       <Empty title={connectionError ? "Couldn't load tournament" : 'Tournament not found'}>
         {connectionError ? <p>{connectionError}</p> : <p>It may have been deleted.</p>}{' '}
-        <Link to="/sessions" className="mt-2 inline-block font-semibold underline">
+        <Link to={href('/sessions')} className="mt-2 inline-block font-semibold underline">
           Back to Play
         </Link>
       </Empty>
@@ -36,7 +37,7 @@ export default function TournamentAuctionPage() {
 
   return (
     <div>
-      <Link to={`/tournaments/${t.id}?tab=teams`} className="mb-2 inline-flex items-center gap-1 rounded-full py-1 pr-3 text-sm font-semibold text-muted hover:text-ink">
+      <Link to={href(`/tournaments/${t.id}?tab=teams`)} className="mb-2 inline-flex items-center gap-1 rounded-full py-1 pr-3 text-sm font-semibold text-muted hover:text-ink">
         <ChevronLeft size={16} /> {t.name}
       </Link>
       <div className="mb-4">
@@ -54,7 +55,7 @@ export default function TournamentAuctionPage() {
       {t.status === 'completed' ? (
         <Empty icon={<Gavel size={28} />} title="Tournament is finished">
           <p>Reopen this tournament if you want to run a player auction.</p>
-          <Link to={`/tournaments/${t.id}`} className="mt-3 inline-block font-semibold underline">
+          <Link to={href(`/tournaments/${t.id}`)} className="mt-3 inline-block font-semibold underline">
             Back to tournament
           </Link>
         </Empty>
@@ -64,7 +65,7 @@ export default function TournamentAuctionPage() {
         <Empty icon={<Check size={28} />} title="Auction complete">
           <p>The drafted teams have been saved to {t.name}.</p>
           <div className="mt-4 flex flex-wrap justify-center gap-2">
-            <Link to={`/tournaments/${t.id}?tab=teams`}>
+            <Link to={href(`/tournaments/${t.id}?tab=teams`)}>
               <Button>View teams</Button>
             </Link>
             {isAdmin && !hasMatches && (
@@ -78,7 +79,7 @@ export default function TournamentAuctionPage() {
         hasMatches ? (
           <Empty icon={<Gavel size={28} />} title="Matches are already scheduled">
             <p>Player auctions are run before matches are added so teams can be drafted cleanly. Edit teams directly on the Teams tab instead.</p>
-            <Link to={`/tournaments/${t.id}?tab=teams`} className="mt-3 inline-block font-semibold underline">
+            <Link to={href(`/tournaments/${t.id}?tab=teams`)} className="mt-3 inline-block font-semibold underline">
               Go to Teams tab
             </Link>
           </Empty>
@@ -88,7 +89,7 @@ export default function TournamentAuctionPage() {
       ) : (
         <Empty icon={<Gavel size={28} />} title="No live auction right now">
           <p>When an admin starts a player auction for {t.name}, you&apos;ll be able to follow every bid live right here.</p>
-          <Link to={`/tournaments/${t.id}`} className="mt-3 inline-block font-semibold underline">
+          <Link to={href(`/tournaments/${t.id}`)} className="mt-3 inline-block font-semibold underline">
             Back to tournament
           </Link>
         </Empty>

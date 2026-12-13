@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { db } from '../firebase';
 import type { Auction, SealedBidDoc, TeamKey } from '../types';
+import { useGroup } from './context';
 import { toAuction, toSealedBid } from './convert';
+import { groupRefs } from './groupScope';
 
 interface AuctionState {
-  id: string | undefined;
+  key: string | undefined;
   auction: Auction | null;
   wasCancelled: boolean;
   error: string | null;
@@ -13,30 +14,33 @@ interface AuctionState {
 
 /** Live listener for one tournament's auction document (only subscribed on tournament/auction pages). */
 export function useAuction(tournamentId: string | undefined, enabled = true) {
-  const [state, setState] = useState<AuctionState>({ id: undefined, auction: null, wasCancelled: false, error: null });
+  const { group } = useGroup();
+  const key = tournamentId ? `${group.slug}:${tournamentId}` : undefined;
+  const [state, setState] = useState<AuctionState>({ key: undefined, auction: null, wasCancelled: false, error: null });
 
   useEffect(() => {
-    if (!tournamentId || !enabled) return;
+    if (!tournamentId || !key || !enabled) return;
+    const refs = groupRefs({ slug: group.slug, storage: group.storage });
     return onSnapshot(
-      doc(db, 'auctions', tournamentId),
+      doc(refs.auctions, tournamentId),
       (snap) =>
         setState((prev) => {
           const next = snap.exists() ? toAuction(snap.id, snap.data()) : null;
-          const prevActive = prev.id === tournamentId && prev.auction && (prev.auction.status === 'live' || prev.auction.status === 'paused');
+          const prevActive = prev.key === key && prev.auction && (prev.auction.status === 'live' || prev.auction.status === 'paused');
           const nextActive = Boolean(next && (next.status === 'live' || next.status === 'paused'));
           return {
-            id: tournamentId,
+            key,
             auction: next,
-            wasCancelled: nextActive ? false : Boolean((prev.id === tournamentId && prev.wasCancelled) || (prevActive && !next)),
+            wasCancelled: nextActive ? false : Boolean((prev.key === key && prev.wasCancelled) || (prevActive && !next)),
             error: null,
           };
         }),
-      (e) => setState({ id: tournamentId, auction: null, wasCancelled: false, error: e.message }),
+      (e) => setState({ key, auction: null, wasCancelled: false, error: e.message }),
     );
-  }, [tournamentId, enabled]);
+  }, [tournamentId, key, enabled, group.slug, group.storage]);
 
-  if (!enabled || !tournamentId) return { auction: null, loading: false, wasCancelled: false, error: null };
-  const current = state.id === tournamentId;
+  if (!enabled || !key) return { auction: null, loading: false, wasCancelled: false, error: null };
+  const current = state.key === key;
   return {
     auction: current ? state.auction : null,
     loading: !current,
@@ -61,13 +65,14 @@ const EMPTY_SEALED: SealedState = { key: null, bids: { a: null, b: null }, loade
  * - Once phase == 'revealed': subscribes to BOTH teams' docs and exposes error + retry on failures.
  */
 export function useSealedLotBids(auction: Auction | null, myCaptainTeam: TeamKey | null) {
+  const { group } = useGroup();
   const [state, setState] = useState<SealedState>(EMPTY_SEALED);
   const [attempt, setAttempt] = useState(0);
 
   const lot = auction?.mode === 'sealed' ? auction.currentLot : null;
   const auctionId = auction?.id ?? null;
   const lotSealedKey = lot?.sealedKey ?? null;
-  const sealedKey = auctionId && lotSealedKey ? `${auctionId}/${lotSealedKey}` : null;
+  const sealedKey = auctionId && lotSealedKey ? `${group.slug}/${auctionId}/${lotSealedKey}` : null;
   const phase = lot?.phase ?? null;
   const submittedA = lot?.sealedSubmitted.a ?? false;
   const submittedB = lot?.sealedSubmitted.b ?? false;
@@ -86,10 +91,11 @@ export function useSealedLotBids(auction: Auction | null, myCaptainTeam: TeamKey
     }
     if (!teamsToWatch.length) return;
 
+    const refs = groupRefs({ slug: group.slug, storage: group.storage });
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     const unsubs = teamsToWatch.map((team) =>
       onSnapshot(
-        doc(db, 'auctions', auctionId, 'sealedBids', `${lotSealedKey}_${team}`),
+        refs.sealedBidDoc(auctionId, `${lotSealedKey}_${team}`),
         (snap) => {
           const parsed = snap.exists() ? toSealedBid(snap.data()) : null;
           setState((prev) => {
@@ -119,7 +125,7 @@ export function useSealedLotBids(auction: Auction | null, myCaptainTeam: TeamKey
       if (retryTimer) clearTimeout(retryTimer);
       unsubs.forEach((u) => u());
     };
-  }, [auctionId, lotSealedKey, sealedKey, phase, myCaptainTeam, submittedA, submittedB, attempt]);
+  }, [auctionId, lotSealedKey, sealedKey, phase, myCaptainTeam, submittedA, submittedB, attempt, group.slug, group.storage]);
 
   const current = sealedKey !== null && state.key === sealedKey;
   return {

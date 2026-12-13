@@ -2,7 +2,7 @@ import clsx from 'clsx';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { Check, Info, Play, UserPlus } from 'lucide-react';
-import { useAuth, useData } from '../lib/data/context';
+import { useAuth, useData, useGroup } from '../lib/data/context';
 import { createPlayer, createSession, markPlannedStarted, updatePlayer } from '../lib/data/mutations';
 import { establishedLevel } from '../lib/engine/rating';
 import { rsvpLists } from '../lib/engine/rsvp';
@@ -32,6 +32,7 @@ export default function NewSessionPage() {
 
 function NewSessionForm({ event }: { event: PlannedSession | null }) {
   const { players, playersById, nameOf, config, liveSessions, ratings } = useData();
+  const { href } = useGroup();
   const navigate = useNavigate();
   const lists = event ? rsvpLists(event, (id) => playersById.get(id)?.active === true) : null;
   const rsvpIn = lists?.confirmed ?? [];
@@ -107,7 +108,7 @@ function NewSessionForm({ event }: { event: PlannedSession | null }) {
       players: order.map((pid) => ({ id: pid, level: levels[pid] ?? 3, levelOverride: overrides.has(pid) })),
     });
     if (event) markPlannedStarted(event, id);
-    navigate(`/sessions/${id}`);
+    navigate(href(`/sessions/${id}`));
   };
 
   const cycle = n >= 4 ? n / gcd(n, 4) : 0;

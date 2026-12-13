@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { Play, Target } from 'lucide-react';
-import { useAuth, useData } from '../lib/data/context';
+import { useAuth, useData, useGroup } from '../lib/data/context';
 import {
   claimTournamentScorer,
   finishTournamentMatch,
@@ -55,6 +55,7 @@ export default function TournamentScorerPage() {
   const { id, matchId } = useParams();
   const { tournaments, nameOf } = useData();
   const { isAdmin } = useAuth();
+  const { href } = useGroup();
   const me = useScorer();
   const [targetOpen, setTargetOpen] = useState(false);
   const [startPickOpen, setStartPickOpen] = useState(false);
@@ -68,7 +69,7 @@ export default function TournamentScorerPage() {
     return (
       <Empty title="Match not found">
         It may have been deleted.{' '}
-        <Link to={t ? `/tournaments/${t.id}` : '/sessions'} className="font-semibold underline">
+        <Link to={href(t ? `/tournaments/${t.id}` : '/sessions')} className="font-semibold underline">
           Back
         </Link>
       </Empty>
@@ -132,7 +133,7 @@ export default function TournamentScorerPage() {
           </>
         }
         subtitle={`${t.name}${multi ? ` · ${courtLabel(t, m.court)}` : ''}${m.time ? ` · ${formatTime(m.time)}` : ''}`}
-        backTo={`/tournaments/${t.id}`}
+        backTo={href(`/tournaments/${t.id}`)}
         backLabel="Back to the tournament"
         sides={{
           a: { name: teamName(t, 'a'), fill: teamFill(t, 'a'), players: m.a },

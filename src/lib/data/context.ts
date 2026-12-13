@@ -1,13 +1,49 @@
 import { createContext, useContext } from 'react';
 import type { User } from 'firebase/auth';
 import type { RatingTable } from '../engine/rating';
-import type { AppConfig, HistorySession, LinkClaim, PlannedSession, Player, PlayerId, Session, Tournament } from '../types';
+import type { AppConfig, GroupMeta, HistorySession, LinkClaim, PlannedSession, Player, PlayerId, Session, Tournament } from '../types';
+
+export interface UserAuthValue {
+  user: User | null;
+  /** App-level owner who can create/manage groups and step into any group for support. */
+  isSuperAdmin: boolean;
+  loading: boolean;
+  /** Google sign-in. With the local emulators, pass a test email instead. */
+  signIn: (emulatorEmail?: string) => Promise<void>;
+  signOut: () => Promise<void>;
+}
+
+export const UserAuthContext = createContext<UserAuthValue | null>(null);
+
+export function useUserAuth(): UserAuthValue {
+  const v = useContext(UserAuthContext);
+  if (!v) throw new Error('useUserAuth must be used inside <UserAuthProvider>');
+  return v;
+}
+
+export interface GroupValue {
+  group: GroupMeta;
+  slug: string;
+  archived: boolean;
+  /** Build an absolute in-app path inside this group, e.g. href('/sessions/123') → '/chennai/sessions/123'. */
+  href: (path?: string) => string;
+  /** Full shareable URL inside this group, e.g. fullUrl('/sessions/123') → 'https://…/chennai/sessions/123'. */
+  fullUrl: (path?: string) => string;
+}
+
+export const GroupContext = createContext<GroupValue | null>(null);
+
+export function useGroup(): GroupValue {
+  const v = useContext(GroupContext);
+  if (!v) throw new Error('useGroup must be used inside <GroupProvider>');
+  return v;
+}
 
 export interface DataValue {
   players: Player[];
   playersById: Map<PlayerId, Player>;
   nameOf: (id: PlayerId) => string;
-  /** Profile URL, e.g. /players/vikram */
+  /** Profile URL, e.g. /bangalore/players/vikram */
   pathOf: (id: PlayerId) => string;
   /** Every completed session (meta/history) plus every finished tournament: what all stats are built from. */
   history: Record<string, HistorySession>;
@@ -41,10 +77,17 @@ export function useData(): DataValue {
 
 export interface AuthValue {
   user: User | null;
+  /** True when the user can edit this group right now (false when the group is archived). */
   isAdmin: boolean;
-  /** The player profile linked to this Google account (null if none). */
+  /** True when the user is listed in this group's admins collection. */
+  isGroupAdmin: boolean;
+  /** True when the user is an app-level super-admin. */
+  isSuperAdmin: boolean;
+  /** True when the user is a group admin or super-admin (even if the group is archived). */
+  canManage: boolean;
+  /** The player profile linked to this Google account in this group (null if none). */
   playerId: string | null;
-  /** This account's pending "This is me" request, if any. */
+  /** This account's pending "This is me" request in this group, if any. */
   claim: LinkClaim | null;
   loading: boolean;
   /** Google sign-in. With the local emulators, pass a test email instead. */

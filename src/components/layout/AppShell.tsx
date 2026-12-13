@@ -1,71 +1,42 @@
 import clsx from 'clsx';
-import { Suspense, useState } from 'react';
+import { Suspense, useSyncExternalStore } from 'react';
 import { Link, NavLink, Outlet, ScrollRestoration, useLocation, useNavigate } from 'react-router';
-import { CalendarDays, Home, LogIn, LogOut, Monitor, Moon, RefreshCw, ShieldCheck, Sun, Trophy, UserRound, Users } from 'lucide-react';
-import { useAuth, useData } from '../../lib/data/context';
+import {
+  Archive,
+  CalendarDays,
+  ChevronDown,
+  Home,
+  Layers,
+  LogOut,
+  RefreshCw,
+  ShieldCheck,
+  Trophy,
+  UserRound,
+  Users,
+} from 'lucide-react';
+import { useAuth, useData, useGroup } from '../../lib/data/context';
+import { useAllGroups } from '../../lib/data/useAllGroups';
 import { useLinkClaims } from '../../lib/data/useClaims';
 import { usingEmulators } from '../../lib/firebase';
-import { useThemePref } from '../../lib/theme';
+import { displayGroupName, getVisitedGroups, groupHref, subscribeVisitedGroups } from '../../lib/groups';
 import { OpenInAppTip } from '../InstallCard';
 import { Logo } from '../Logo';
 import { SyncPill } from '../SyncPill';
 import { Button } from '../ui/Button';
 import { Notice, Spinner } from '../ui/Card';
-import { Dialog } from '../ui/Dialog';
-import { Input } from '../ui/Field';
-import { Menu } from '../ui/Menu';
+import { Menu, type MenuItem } from '../ui/Menu';
 import { Toaster } from '../ui/Toaster';
-
-function EmulatorSignIn({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { signIn } = useAuth();
-  const [email, setEmail] = useState('admin@example.com');
-  return (
-    <Dialog open={open} onClose={onClose} title="Sign in (local emulator)">
-      <div className="space-y-3">
-        <p className="text-sm text-muted">Local testing only: sign in as any email. Admins are the emails listed in the emulator's admins collection.</p>
-        <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} aria-label="Test email" />
-        <Button
-          block
-          onClick={async () => {
-            await signIn(email.trim().toLowerCase());
-            onClose();
-          }}
-        >
-          Sign in
-        </Button>
-      </div>
-    </Dialog>
-  );
-}
+import { SignInButton, ThemeMenu } from './HeaderControls';
 
 function AccountButton() {
-  const { user, isAdmin, playerId, claim, signIn, signOut, loading } = useAuth();
+  const { user, isAdmin, isSuperAdmin, playerId, claim, signOut, loading } = useAuth();
   const { nameOf } = useData();
+  const { href } = useGroup();
   const navigate = useNavigate();
-  const [busy, setBusy] = useState(false);
-  const [emulatorOpen, setEmulatorOpen] = useState(false);
   if (loading && !user) return null;
-  if (!user) {
-    return (
-      <>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={async () => {
-            if (usingEmulators) return setEmulatorOpen(true);
-            setBusy(true);
-            await signIn();
-            setBusy(false);
-          }}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1.5 text-sm font-semibold whitespace-nowrap text-ink hover:bg-surface-2"
-        >
-          <LogIn size={16} className="hidden min-[400px]:block" /> Sign in
-        </button>
-        {usingEmulators && <EmulatorSignIn open={emulatorOpen} onClose={() => setEmulatorOpen(false)} />}
-      </>
-    );
-  }
+  if (!user) return <SignInButton />;
   const initial = (user.displayName || user.email || '?').charAt(0).toUpperCase();
+  const roleTag = loading ? '' : isSuperAdmin ? ' · owner' : isAdmin ? ' · admin' : playerId ? '' : ' · viewer';
   return (
     <Menu
       label="Account"
@@ -76,42 +47,89 @@ function AccountButton() {
       }
       items={[
         {
-          label: `${user.email}${isAdmin ? ' · admin' : playerId ? '' : ' · viewer'}`,
-          icon: <ShieldCheck size={16} className={isAdmin ? 'text-good' : 'text-muted'} />,
+          label: `${user.email}${roleTag}`,
+          icon: <ShieldCheck size={16} className={isAdmin || isSuperAdmin ? 'text-good' : 'text-muted'} />,
           onClick: () => undefined,
         },
         ...(playerId
-          ? [{ label: `My stats (${nameOf(playerId)})`, icon: <UserRound size={16} />, onClick: () => navigate('/me') }]
-          : [{ label: claim ? 'Link request sent' : 'Link my player profile', icon: <UserRound size={16} />, onClick: () => navigate('/me') }]),
+          ? [{ label: `My stats (${nameOf(playerId)})`, icon: <UserRound size={16} />, onClick: () => navigate(href('/me')) }]
+          : [{ label: claim ? 'Link request sent' : 'Link my player profile', icon: <UserRound size={16} />, onClick: () => navigate(href('/me')) }]),
+        ...(isSuperAdmin ? [{ label: 'Manage groups', icon: <Layers size={16} />, onClick: () => navigate('/groups') }] : []),
         { label: 'Sign out', icon: <LogOut size={16} />, onClick: () => void signOut() },
       ]}
     />
   );
 }
 
-/** Light / Dark / follow the phone. Remembered on this device. */
-function ThemeMenu() {
-  const [pref, setPref] = useThemePref();
-  const Icon = pref === 'light' ? Sun : pref === 'dark' ? Moon : Monitor;
+/** Header brand showing the active group's name, with a switcher dropdown when relevant (2+ groups or super-admin). */
+function GroupBrand() {
+  const { group, slug, href } = useGroup();
+  const { config } = useData();
+  const { isSuperAdmin } = useAuth();
+  const navigate = useNavigate();
+  const visited = useSyncExternalStore(subscribeVisitedGroups, getVisitedGroups, () => []);
+  const allGroups = useAllGroups(isSuperAdmin);
+
+  const label = displayGroupName(group, config.groupName);
+
+  // Super-admins see all active groups (+ current if archived); regular users see groups they've visited.
+  const switcherOptions: { slug: string; name: string; archived?: boolean }[] = (() => {
+    if (isSuperAdmin && allGroups) {
+      return allGroups
+        .filter((g) => !g.archived || g.slug === slug)
+        .map((g) => ({ slug: g.slug, name: g.slug === slug ? label : g.name, archived: g.archived }));
+    }
+    const map = new Map<string, { slug: string; name: string }>();
+    for (const v of visited) map.set(v.slug, { slug: v.slug, name: v.slug === slug ? label : v.name });
+    if (!map.has(slug)) map.set(slug, { slug, name: label });
+    return [...map.values()];
+  })();
+
+  const showSwitcher = isSuperAdmin || switcherOptions.length > 1;
+
+  if (!showSwitcher) {
+    return (
+      <Link to={href('/')} className="group flex min-w-0 items-center gap-2.5" aria-label={`${label}, home`}>
+        <Logo className="size-9 shrink-0 drop-shadow-[0_4px_10px_rgb(17_98_75/0.35)] transition group-hover:-rotate-6" />
+        <span className="flex min-w-0 items-baseline gap-1.5 text-[1.18rem] leading-none font-extrabold tracking-[-0.04em]">
+          <span className="truncate">{label}</span>
+          <span className="font-score -rotate-3 rounded-md bg-volt px-1.5 py-0.5 text-[0.9rem] font-black tracking-[0.06em] text-volt-ink uppercase">Stats</span>
+        </span>
+      </Link>
+    );
+  }
+
+  const menuItems: MenuItem[] = [
+    ...switcherOptions.map((g) => ({
+      label: g.archived ? `${g.name} (archived)` : g.name,
+      checked: g.slug === slug,
+      onClick: () => {
+        if (g.slug !== slug) navigate(groupHref(g.slug));
+      },
+    })),
+    ...(isSuperAdmin ? [{ label: 'Manage groups', icon: <Layers size={16} />, onClick: () => navigate('/groups') }] : []),
+  ];
+
   return (
-    <Menu
-      label="Theme"
-      trigger={<Icon size={19} />}
-      items={[
-        { label: 'Match device', icon: <Monitor size={16} />, checked: pref === 'system', onClick: () => setPref('system') },
-        { label: 'Light', icon: <Sun size={16} />, checked: pref === 'light', onClick: () => setPref('light') },
-        { label: 'Dark', icon: <Moon size={16} />, checked: pref === 'dark', onClick: () => setPref('dark') },
-      ]}
-    />
+    <div className="flex min-w-0 items-center gap-2">
+      <Link to={href('/')} className="group shrink-0" aria-label={`${label}, home`}>
+        <Logo className="size-9 drop-shadow-[0_4px_10px_rgb(17_98_75/0.35)] transition group-hover:-rotate-6" />
+      </Link>
+      <Menu
+        label="Switch group"
+        align="left"
+        triggerClassName="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full py-1 pr-2 pl-1.5 text-header-ink hover:bg-surface-2"
+        trigger={
+          <span className="flex min-w-0 items-center gap-1.5 text-[1.15rem] leading-none font-extrabold tracking-[-0.04em]">
+            <span className="truncate">{label}</span>
+            <ChevronDown size={16} className="shrink-0 text-muted" />
+          </span>
+        }
+        items={menuItems}
+      />
+    </div>
   );
 }
-
-const NAV = [
-  { to: '/', label: 'Home', icon: Home, end: true },
-  { to: '/sessions', label: 'Play', icon: CalendarDays },
-  { to: '/leaderboard', label: 'Leaders', icon: Trophy },
-  { to: '/players', label: 'Players', icon: Users },
-];
 
 /** Live updates stopped (a listener failed): say so, and offer to reconnect. */
 function ConnectionBanner() {
@@ -127,28 +145,46 @@ function ConnectionBanner() {
   );
 }
 
+function ArchivedBanner() {
+  const { archived } = useGroup();
+  const { isSuperAdmin } = useAuth();
+  if (!archived) return null;
+  return (
+    <Notice tone="warn" className="mb-4 flex flex-wrap items-center justify-between gap-2">
+      <span className="inline-flex items-center gap-2">
+        <Archive size={16} className="shrink-0" />
+        <span>This group is archived and read-only.</span>
+      </span>
+      {isSuperAdmin && (
+        <Link to="/groups" className="text-sm font-semibold underline">
+          Manage in Groups
+        </Link>
+      )}
+    </Notice>
+  );
+}
+
 export function AppShell() {
-  const { isAdmin, playerId } = useAuth();
+  const { href } = useGroup();
+  const { isAdmin, canManage, playerId } = useAuth();
   // A dot on Admin while someone is waiting to be linked to their profile.
   const claims = useLinkClaims(isAdmin);
   // Tournaments are listed under Play along with sessions.
-  const inTournaments = useLocation().pathname.startsWith('/tournaments');
+  const inTournaments = useLocation().pathname.startsWith(href('/tournaments'));
+  const sessionsTo = href('/sessions');
   const items = [
-    ...NAV,
-    ...(playerId ? [{ to: '/me', label: 'Me', icon: UserRound }] : []),
-    ...(isAdmin ? [{ to: '/admin', label: 'Admin', icon: ShieldCheck, dot: Boolean(claims?.length) }] : []),
+    { to: href('/'), label: 'Home', icon: Home, end: true },
+    { to: sessionsTo, label: 'Play', icon: CalendarDays },
+    { to: href('/leaderboard'), label: 'Leaders', icon: Trophy },
+    { to: href('/players'), label: 'Players', icon: Users },
+    ...(playerId ? [{ to: href('/me'), label: 'Me', icon: UserRound }] : []),
+    ...(canManage ? [{ to: href('/admin'), label: 'Admin', icon: ShieldCheck, dot: Boolean(claims?.length) }] : []),
   ];
   return (
     <div className="min-h-dvh">
       <header className="sticky top-0 z-40 border-b border-line/70 bg-header/80 pt-[env(safe-area-inset-top)] text-header-ink backdrop-blur-xl backdrop-saturate-150">
         <div className="mx-auto flex h-15 max-w-5xl items-center justify-between gap-2 px-4">
-          <Link to="/" className="group flex min-w-0 items-center gap-2.5" aria-label="Badminton Stats, home">
-            <Logo className="size-9 shrink-0 drop-shadow-[0_4px_10px_rgb(17_98_75/0.35)] transition group-hover:-rotate-6" />
-            <span className="flex min-w-0 items-baseline gap-1.5 text-[1.2rem] leading-none font-extrabold tracking-[-0.04em]">
-              <span className="truncate">Badminton</span>
-              <span className="font-score -rotate-3 rounded-md bg-volt px-1.5 py-0.5 text-[0.95rem] font-black tracking-[0.06em] text-volt-ink uppercase">Stats</span>
-            </span>
-          </Link>
+          <GroupBrand />
           <div className="flex shrink-0 items-center gap-1">
             {usingEmulators && <span className="mr-1 rounded-full bg-surface-2 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-muted">Emulator</span>}
             <SyncPill />
@@ -159,6 +195,7 @@ export function AppShell() {
       </header>
 
       <main className="mx-auto max-w-5xl px-4 pt-5 pb-[calc(7.5rem+env(safe-area-inset-bottom))]">
+        <ArchivedBanner />
         <ConnectionBanner />
         <OpenInAppTip />
         <Suspense fallback={<Spinner />}>
@@ -177,7 +214,7 @@ export function AppShell() {
               className={({ isActive }) =>
                 clsx(
                   'flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-full py-1.5 text-[10.5px] font-bold tracking-tight transition',
-                  isActive || (inTournaments && to === '/sessions') ? 'bg-volt text-volt-ink shadow-[0_6px_16px_-6px_var(--volt)]' : 'hover:text-white',
+                  isActive || (inTournaments && to === sessionsTo) ? 'bg-volt text-volt-ink shadow-[0_6px_16px_-6px_var(--volt)]' : 'hover:text-white',
                 )
               }
             >

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { ChevronRight, LogIn, Pencil, UserRound } from 'lucide-react';
-import { useAuth, useData } from '../lib/data/context';
+import { useAuth, useData, useGroup } from '../lib/data/context';
 import { allTimeStats, playerProfile } from '../lib/engine/alltime';
 import { isoDaysAgo, pct, signed } from '../lib/format';
 import { usingEmulators } from '../lib/firebase';
@@ -23,9 +23,17 @@ import { ProgressCard } from '../components/stats/ProgressCard';
 function FindMe() {
   const { user, claim } = useAuth();
   const { players, playersById, nameOf } = useData();
+  const { archived } = useGroup();
   const options = players.filter((p) => p.active);
   const [choice, setChoice] = useState(claim?.playerId ?? options[0]?.id ?? '');
   const picked = playersById.get(choice);
+  if (archived) {
+    return (
+      <Empty icon={<UserRound size={28} />} title="Your account isn't linked in this group">
+        This group is archived and read-only, so new profile links can't be requested right now.
+      </Empty>
+    );
+  }
   return (
     <div className="space-y-4">
       <Empty icon={<UserRound size={28} />} title="Your account isn't linked to a player yet">
@@ -57,6 +65,7 @@ function FindMe() {
 export default function MePage() {
   const { user, loading, signIn, playerId, isAdmin } = useAuth();
   const { playersById, history, nameOf, pathOf, ready } = useData();
+  const { archived } = useGroup();
   const [editing, setEditing] = useState(false);
   const me = playerId ?? '';
   const profile = useMemo(() => playerProfile(history, nameOf, me), [history, nameOf, me]);
@@ -90,9 +99,11 @@ export default function MePage() {
         badges={<Badge tone="info">{levelName(player.level)}</Badge>}
         actions={
           <>
-            <Button variant="volt" size="sm" onClick={() => setEditing(true)}>
-              <Pencil size={14} /> Edit profile
-            </Button>
+            {!archived && (
+              <Button variant="volt" size="sm" onClick={() => setEditing(true)}>
+                <Pencil size={14} /> Edit profile
+              </Button>
+            )}
             <Link to={pathOf(player.id)}>
               <Button variant="secondary" size="sm">
                 Public profile <ChevronRight size={14} />

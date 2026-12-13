@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { Crown, Gauge, Swords, Trophy } from 'lucide-react';
-import { useData } from '../lib/data/context';
+import { useData, useGroup } from '../lib/data/context';
 import { allTimeStats, entryPath } from '../lib/engine/alltime';
 import { pairKey } from '../lib/engine/games';
 import { calibration, pairSynergy } from '../lib/engine/insights';
@@ -25,6 +25,7 @@ type Period = '30d' | 'season' | 'all';
 
 function HeadToHead({ games }: { games: Parameters<typeof headToHead>[0] }) {
   const { players, nameOf, history } = useData();
+  const { href } = useGroup();
   const options = players.filter((p) => !p.guest);
   const [p1, setP1] = useState(options[0]?.id ?? '');
   const [p2, setP2] = useState(options[1]?.id ?? '');
@@ -80,7 +81,7 @@ function HeadToHead({ games }: { games: Parameters<typeof headToHead>[0] }) {
                     const [f, a] = s1 === 'A' ? [g.scoreA, g.scoreB] : [g.scoreB, g.scoreA];
                     return (
                       <li key={`${g.sessionId}-${g.number}`} className="flex items-center justify-between gap-2 py-2">
-                        <Link to={entryPath(g.sessionId, history[g.sessionId]?.kind ?? 'session')} className="text-muted hover:underline">
+                        <Link to={href(entryPath(g.sessionId, history[g.sessionId]?.kind ?? 'session'))} className="text-muted hover:underline">
                           {shortDate(g.date)} · M{g.number}
                         </Link>
                         <span>

@@ -1,9 +1,13 @@
 rules_version = '2';
 
-// Anyone with the link can read. Admins (listed in /admins/{email}) can change everything.
-// A player linked to a profile (/links/{email} → playerId) can edit a few fields of their own
-// profile and their own RSVP for planned sessions, nothing else. Someone signed in but not linked
-// yet can ask to be linked to a profile (/claims/{email}); an admin approves it.
+// Multi-group rules (hybrid storage):
+// - The default group (Bangalore) lives at the Firestore root (/players, /sessions, ...).
+// - Every other group (e.g. Chennai) lives under /groups/{groupId}/... with the same layout.
+// - Groups are unlisted: anyone with a group's link can read its public data (and get /groups/{groupId}),
+//   while listing /groups is restricted to app-level super-admins (/superAdmins/{email}).
+// - Group admins (/admins/{email} or /groups/{groupId}/admins/{email}) manage only their own group;
+//   super-admins can create/manage groups and step into any group for support.
+// - Archived groups are read-only for everyone until unarchived by a super-admin.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -15,16 +19,66 @@ service cloud.firestore {
       return request.auth != null && request.auth.token.get('email_verified', false) == true;
     }
 
-    function isAdmin() {
-      return verified() && exists(/databases/$(database)/documents/admins/$(signedInEmail()));
+    function isSuperAdmin() {
+      return verified() && exists(/databases/$(database)/documents/superAdmins/$(signedInEmail()));
     }
 
-    function hasLink() {
-      return verified() && exists(/databases/$(database)/documents/links/$(signedInEmail()));
+    function docPath(groupId, col, docId) {
+      return groupId == ''
+        ? /databases/$(database)/documents/$(col)/$(docId)
+        : /databases/$(database)/documents/groups/$(groupId)/$(col)/$(docId);
     }
 
-    function linkedPlayerId() {
-      return get(/databases/$(database)/documents/links/$(signedInEmail())).data.playerId;
+    function sealedBidPath(groupId, auctionId, bidId) {
+      return groupId == ''
+        ? /databases/$(database)/documents/auctions/$(auctionId)/sealedBids/$(bidId)
+        : /databases/$(database)/documents/groups/$(groupId)/auctions/$(auctionId)/sealedBids/$(bidId);
+    }
+
+    function isGroupAdmin(groupId) {
+      return verified() && exists(docPath(groupId, 'admins', signedInEmail()));
+    }
+
+    function isAdmin(groupId) {
+      return isSuperAdmin() || isGroupAdmin(groupId);
+    }
+
+    // Active (non-archived) group check against current DB state.
+    function groupActive(groupId) {
+      return groupId == ''
+        ? (!exists(/databases/$(database)/documents/groups/bangalore)
+            || get(/databases/$(database)/documents/groups/bangalore).data.get('archived', false) != true)
+        : (exists(/databases/$(database)/documents/groups/$(groupId))
+            && get(/databases/$(database)/documents/groups/$(groupId)).data.get('storage', 'subcollection') == 'subcollection'
+            && get(/databases/$(database)/documents/groups/$(groupId)).data.get('archived', false) != true);
+    }
+
+    // Active check against post-batch state (lets super-admins bootstrap a group and its meta/admins in one batch).
+    function groupActiveAfter(groupId) {
+      return groupId == ''
+        ? (!existsAfter(/databases/$(database)/documents/groups/bangalore)
+            || getAfter(/databases/$(database)/documents/groups/bangalore).data.get('archived', false) != true)
+        : (existsAfter(/databases/$(database)/documents/groups/$(groupId))
+            && getAfter(/databases/$(database)/documents/groups/$(groupId)).data.get('storage', 'subcollection') == 'subcollection'
+            && getAfter(/databases/$(database)/documents/groups/$(groupId)).data.get('archived', false) != true);
+    }
+
+    function canAdminWrite(groupId) {
+      return (isGroupAdmin(groupId) && groupActive(groupId))
+        || (isSuperAdmin() && groupActiveAfter(groupId));
+    }
+
+    // Allows super-admins to clean up housekeeping docs (meta/admins/links/claims/trash) when deleting an archived empty group.
+    function canAdminDeleteHousekeeping(groupId) {
+      return canAdminWrite(groupId) || (groupId != '' && isSuperAdmin());
+    }
+
+    function hasLink(groupId) {
+      return verified() && exists(docPath(groupId, 'links', signedInEmail()));
+    }
+
+    function linkedPlayerId(groupId) {
+      return get(docPath(groupId, 'links', signedInEmail())).data.playerId;
     }
 
     function optionalString(d, field, max) {
@@ -61,8 +115,8 @@ service cloud.firestore {
     }
 
     // RSVP edits: only the signed-in player's own entry, on a plan that's still open (or removed).
-    function validOwnRsvpUpdate() {
-      let me = linkedPlayerId();
+    function validOwnRsvpUpdate(groupId) {
+      let me = linkedPlayerId(groupId);
       let after = request.resource.data.rsvps;
       return resource.data.status == 'planned'
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rsvps'])
@@ -70,42 +124,28 @@ service cloud.firestore {
         && (!(me in after) || validRsvp(after[me], resource.data.rsvps.get(me, null)));
     }
 
-    match /players/{playerId} {
-      allow read: if true;
-      allow create, delete: if isAdmin();
-      allow update: if isAdmin() || (hasLink() && linkedPlayerId() == playerId && validOwnProfileUpdate());
-    }
-
-    match /sessions/{sessionId} {
-      allow read: if true;
-      allow write: if isAdmin();
-    }
-
-    // Planned sessions people RSVP to.
-    match /events/{eventId} {
-      allow read: if true;
-      allow create, delete: if isAdmin();
-      allow update: if isAdmin() || (hasLink() && validOwnRsvpUpdate());
-    }
-
-    // Team tournaments: everyone can follow along live; only admins set them up and keep score.
-    match /tournaments/{tournamentId} {
-      allow read: if true;
-      allow write: if isAdmin();
+    function validClaimWrite(groupId, email) {
+      return groupActive(groupId)
+        && verified() && signedInEmail() == email && email == email.lower() && !hasLink(groupId)
+        && request.resource.data.keys().hasOnly(['playerId', 'name', 'at'])
+        && request.resource.data.playerId is string && request.resource.data.playerId.size() > 0 && request.resource.data.playerId.size() <= 64
+        && exists(docPath(groupId, 'players', request.resource.data.playerId))
+        && request.resource.data.name is string && request.resource.data.name.size() <= 60
+        && request.resource.data.at is number;
     }
 
     // ---------------------------------------------------------------- player auctions
     // Anyone with the link can watch live. Only admins create/manage an auction; the two linked
     // playing captains can place bids or pass directly from their own phones. In sealed-bid mode,
-    // each captain's bid stays strictly private (even from admins) until both captains lock in
-    // and record the key in revealedKeys.
+    // each captain's bid stays strictly private (even from admins/super-admins) until both captains
+    // lock in and record the key in revealedKeys.
 
     function otherTeam(team) {
       return team == 'a' ? 'b' : 'a';
     }
 
-    function isAuctionCaptain(a, team) {
-      return hasLink() && team in ['a', 'b'] && linkedPlayerId() == a.teams[team].captainId;
+    function isAuctionCaptain(groupId, a, team) {
+      return hasLink(groupId) && team in ['a', 'b'] && linkedPlayerId(groupId) == a.teams[team].captainId;
     }
 
     function auctionMaxAllowed(a, team) {
@@ -221,7 +261,7 @@ service cloud.firestore {
         );
     }
 
-    function validSealedSubmitUpdate(auctionId, oldA, newA, team) {
+    function validSealedSubmitUpdate(groupId, auctionId, oldA, newA, team) {
       let lot = oldA.currentLot;
       let next = newA.currentLot;
       let other = otherTeam(team);
@@ -237,44 +277,45 @@ service cloud.firestore {
         && next.sealedSubmitted.keys().hasOnly(['a', 'b'])
         && next.sealedSubmitted[team] == true
         && next.sealedSubmitted[other] == lot.sealedSubmitted[other]
-        && existsAfter(/databases/$(database)/documents/auctions/$(auctionId)/sealedBids/$(lot.sealedKey + '_' + team))
+        && existsAfter(sealedBidPath(groupId, auctionId, lot.sealedKey + '_' + team))
         && (
           lot.sealedSubmitted[other] == true
             ? (newA.diff(oldA).affectedKeys().hasOnly(['currentLot', 'revealedKeys', 'updatedAt'])
                 && newA.revealedKeys == oldA.revealedKeys.concat([lot.sealedKey])
                 && next.phase == 'revealed'
-                && existsAfter(/databases/$(database)/documents/auctions/$(auctionId)/sealedBids/$(lot.sealedKey + '_' + other)))
+                && existsAfter(sealedBidPath(groupId, auctionId, lot.sealedKey + '_' + other)))
             : (newA.diff(oldA).affectedKeys().hasOnly(['currentLot', 'updatedAt'])
                 && next.phase == 'bidding')
         );
     }
 
-    function validCaptainAction(auctionId, oldA, newA, team) {
+    function validCaptainAction(groupId, auctionId, oldA, newA, team) {
       return oldA.mode == 'open'
         ? (newA.currentLot.passed[team] ? validOpenPassUpdate(oldA, newA, team) : validOpenBidUpdate(oldA, newA, team))
-        : (oldA.mode == 'sealed' && validSealedSubmitUpdate(auctionId, oldA, newA, team));
+        : (oldA.mode == 'sealed' && validSealedSubmitUpdate(groupId, auctionId, oldA, newA, team));
     }
 
-    function validCaptainAuctionUpdate(auctionId) {
+    function validCaptainAuctionUpdate(groupId, auctionId) {
       let oldA = resource.data;
       let newA = request.resource.data;
-      return hasLink()
+      return groupActive(groupId)
+        && hasLink(groupId)
         && oldA.status == 'live'
         && oldA.currentLot != null
         && oldA.currentLot.phase == 'bidding'
         && newA.currentLot != null
         && newA.updatedAt is number
-        && validCaptainForLinkedPlayer(auctionId, oldA, newA, linkedPlayerId());
+        && validCaptainForLinkedPlayer(groupId, auctionId, oldA, newA, linkedPlayerId(groupId));
     }
 
-    function validCaptainForLinkedPlayer(auctionId, oldA, newA, me) {
+    function validCaptainForLinkedPlayer(groupId, auctionId, oldA, newA, me) {
       return me == oldA.teams.a.captainId
-        ? validCaptainAction(auctionId, oldA, newA, 'a')
-        : (me == oldA.teams.b.captainId && validCaptainAction(auctionId, oldA, newA, 'b'));
+        ? validCaptainAction(groupId, auctionId, oldA, newA, 'a')
+        : (me == oldA.teams.b.captainId && validCaptainAction(groupId, auctionId, oldA, newA, 'b'));
     }
 
-    // Even an admin (who may also be a playing captain) cannot forge a sealed reveal or expose
-    // unrevealed sealed keys before both captains have submitted.
+    // Even an admin or super-admin (who may also be a playing captain) cannot forge a sealed reveal
+    // or expose unrevealed sealed keys before both captains have submitted.
     function validAdminAuctionUpdate() {
       let oldA = resource.data;
       let newA = request.resource.data;
@@ -285,35 +326,35 @@ service cloud.firestore {
       return unchangedReveal && safePhase;
     }
 
-    function isSealedBidReadableFor(a, bidId) {
+    function isSealedBidReadableFor(groupId, a, bidId) {
       let revealed = bidId.size() > 2 && bidId[0 : bidId.size() - 2] in a.revealedKeys;
       let activeBidding = a.currentLot != null && a.currentLot.phase == 'bidding';
-      let ownA = activeBidding && bidId == a.currentLot.sealedKey + '_a' && isAuctionCaptain(a, 'a');
-      let ownB = activeBidding && bidId == a.currentLot.sealedKey + '_b' && isAuctionCaptain(a, 'b');
+      let ownA = activeBidding && bidId == a.currentLot.sealedKey + '_a' && isAuctionCaptain(groupId, a, 'a');
+      let ownB = activeBidding && bidId == a.currentLot.sealedKey + '_b' && isAuctionCaptain(groupId, a, 'b');
       return revealed || ownA || ownB;
     }
 
-    function isSealedBidReadable(auctionId, bidId) {
-      let path = /databases/$(database)/documents/auctions/$(auctionId);
-      return exists(path) && isSealedBidReadableFor(get(path).data, bidId);
+    function isSealedBidReadable(groupId, auctionId, bidId) {
+      let path = docPath(groupId, 'auctions', auctionId);
+      return exists(path) && isSealedBidReadableFor(groupId, get(path).data, bidId);
     }
 
-    function validCaptainSealedBid(auctionId, bidId, d) {
-      let path = /databases/$(database)/documents/auctions/$(auctionId);
+    function validCaptainSealedBid(groupId, auctionId, bidId, d) {
+      let path = docPath(groupId, 'auctions', auctionId);
       let a = get(path).data;
       let afterA = getAfter(path).data;
       return a.status == 'live' && a.mode == 'sealed'
         && a.currentLot != null && a.currentLot.phase == 'bidding'
         && bidId == a.currentLot.sealedKey + '_' + d.team
         && d.lotId == a.currentLot.id && d.subRound == a.currentLot.subRound
-        && isAuctionCaptain(a, d.team)
+        && isAuctionCaptain(groupId, a, d.team)
         && !a.currentLot.sealedSubmitted[d.team]
         && afterA.currentLot.sealedSubmitted[d.team] == true
         && (d.amount == null || (d.amount is int && d.amount >= a.currentLot.minBid && d.amount <= auctionMaxAllowed(a, d.team)));
     }
 
-    function validAdminFullTeamPass(auctionId, bidId, d) {
-      let path = /databases/$(database)/documents/auctions/$(auctionId);
+    function validAdminFullTeamPass(groupId, auctionId, bidId, d) {
+      let path = docPath(groupId, 'auctions', auctionId);
       let afterA = getAfter(path).data;
       return afterA.mode == 'sealed'
         && afterA.currentLot != null
@@ -323,76 +364,208 @@ service cloud.firestore {
         && afterA.currentLot.sealedSubmitted[d.team] == true;
     }
 
-    function validSealedBidCreate(auctionId, bidId) {
+    function validSealedBidCreate(groupId, auctionId, bidId) {
       let d = request.resource.data;
-      let path = /databases/$(database)/documents/auctions/$(auctionId);
+      let path = docPath(groupId, 'auctions', auctionId);
       let validShape = d.keys().hasOnly(['lotId', 'subRound', 'team', 'amount', 'at'])
         && d.team in ['a', 'b']
         && d.lotId is string
         && d.subRound is int && d.subRound >= 1
         && d.at is number;
-      return validShape && (
-        (exists(path) && validCaptainSealedBid(auctionId, bidId, d))
-        || (isAdmin() && d.amount == null && existsAfter(path) && validAdminFullTeamPass(auctionId, bidId, d))
+      return groupActive(groupId) && validShape && (
+        (exists(path) && validCaptainSealedBid(groupId, auctionId, bidId, d))
+        || (canAdminWrite(groupId) && d.amount == null && existsAfter(path) && validAdminFullTeamPass(groupId, auctionId, bidId, d))
       );
+    }
+
+    function canListSealedBids(groupId, auctionId) {
+      let path = docPath(groupId, 'auctions', auctionId);
+      return isAdmin(groupId) && (!exists(path) || get(path).data.status == 'finalized');
+    }
+
+    // ---------------------------------------------------------------- group registry & super-admins
+
+    function validGroupSlug(slug) {
+      return slug.matches('^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$')
+        && !(slug in [
+          'sessions', 'tournaments', 'leaderboard', 'players', 'me', 'admin', 'next', 'groups',
+          'api', 'auth', 'assets', 'new', 'login', 'logout', 'settings', 'app', 'sw', 'manifest',
+          'favicon', 'icons', 'static'
+        ]);
+    }
+
+    // App-level super-admins: private like group admins. Each signed-in user may check their own entry.
+    match /superAdmins/{email} {
+      allow get: if request.auth != null && signedInEmail() == email;
+      allow read: if isSuperAdmin();
+      allow write: if isSuperAdmin() && email == email.lower();
+    }
+
+    // Unlisted group registry: anyone who knows a slug can fetch its doc, only super-admins can list or modify.
+    match /groups/{groupId} {
+      allow get: if true;
+      allow list: if isSuperAdmin();
+      allow create: if isSuperAdmin()
+        && validGroupSlug(groupId)
+        && request.resource.data.keys().hasOnly(['name', 'storage', 'archived', 'createdAt', 'createdBy'])
+        && request.resource.data.name is string && request.resource.data.name.trim().size() > 0 && request.resource.data.name.size() <= 40
+        && request.resource.data.storage in ['root', 'subcollection']
+        && (groupId == 'bangalore' ? request.resource.data.storage == 'root' : request.resource.data.storage == 'subcollection')
+        && request.resource.data.archived is bool
+        && request.resource.data.createdAt is number
+        && optionalString(request.resource.data, 'createdBy', 120);
+      allow update: if isSuperAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'archived'])
+        && request.resource.data.name is string && request.resource.data.name.trim().size() > 0 && request.resource.data.name.size() <= 40
+        && request.resource.data.archived is bool;
+      allow delete: if isSuperAdmin() && resource.data.storage == 'subcollection';
+
+      // Subcollection group data (Chennai and all future groups).
+      match /players/{playerId} {
+        allow read: if true;
+        allow create, delete: if canAdminWrite(groupId);
+        allow update: if canAdminWrite(groupId) || (groupActive(groupId) && hasLink(groupId) && linkedPlayerId(groupId) == playerId && validOwnProfileUpdate());
+      }
+
+      match /sessions/{sessionId} {
+        allow read: if true;
+        allow write: if canAdminWrite(groupId);
+      }
+
+      match /events/{eventId} {
+        allow read: if true;
+        allow create, delete: if canAdminWrite(groupId);
+        allow update: if canAdminWrite(groupId) || (groupActive(groupId) && hasLink(groupId) && validOwnRsvpUpdate(groupId));
+      }
+
+      match /tournaments/{tournamentId} {
+        allow read: if true;
+        allow write: if canAdminWrite(groupId);
+      }
+
+      match /auctions/{auctionId} {
+        allow read: if true;
+        allow create, delete: if canAdminWrite(groupId);
+        allow update: if (canAdminWrite(groupId) && validAdminAuctionUpdate()) || validCaptainAuctionUpdate(groupId, auctionId);
+
+        match /sealedBids/{bidId} {
+          allow get: if isSealedBidReadable(groupId, auctionId, bidId);
+          allow list: if canListSealedBids(groupId, auctionId);
+          allow create: if validSealedBidCreate(groupId, auctionId, bidId);
+          allow update: if false;
+          allow delete: if canAdminWrite(groupId);
+        }
+      }
+
+      match /meta/{docId} {
+        allow read: if true;
+        allow create, update: if canAdminWrite(groupId);
+        allow delete: if canAdminDeleteHousekeeping(groupId);
+      }
+
+      match /trash/{id} {
+        allow read: if isAdmin(groupId);
+        allow create, update: if canAdminWrite(groupId);
+        allow delete: if canAdminDeleteHousekeeping(groupId);
+      }
+
+      match /admins/{email} {
+        allow get: if request.auth != null && signedInEmail() == email;
+        allow read: if isAdmin(groupId);
+        allow create, update: if canAdminWrite(groupId) && email == email.lower();
+        allow delete: if canAdminDeleteHousekeeping(groupId) && email == email.lower();
+      }
+
+      match /links/{email} {
+        allow get: if request.auth != null && signedInEmail() == email;
+        allow read: if isAdmin(groupId);
+        allow create, update: if canAdminWrite(groupId) && email == email.lower() && request.resource.data.playerId is string;
+        allow delete: if canAdminDeleteHousekeeping(groupId);
+      }
+
+      match /claims/{email} {
+        allow get: if request.auth != null && signedInEmail() == email;
+        allow read: if isAdmin(groupId);
+        allow create, update: if validClaimWrite(groupId, email);
+        allow delete: if canAdminDeleteHousekeeping(groupId) || (groupActive(groupId) && request.auth != null && signedInEmail() == email);
+      }
+    }
+
+    // ---------------------------------------------------------------- default root group (Bangalore)
+
+    match /players/{playerId} {
+      allow read: if true;
+      allow create, delete: if canAdminWrite('');
+      allow update: if canAdminWrite('') || (groupActive('') && hasLink('') && linkedPlayerId('') == playerId && validOwnProfileUpdate());
+    }
+
+    match /sessions/{sessionId} {
+      allow read: if true;
+      allow write: if canAdminWrite('');
+    }
+
+    // Planned sessions people RSVP to.
+    match /events/{eventId} {
+      allow read: if true;
+      allow create, delete: if canAdminWrite('');
+      allow update: if canAdminWrite('') || (groupActive('') && hasLink('') && validOwnRsvpUpdate(''));
+    }
+
+    // Team tournaments: everyone can follow along live; only admins set them up and keep score.
+    match /tournaments/{tournamentId} {
+      allow read: if true;
+      allow write: if canAdminWrite('');
     }
 
     match /auctions/{auctionId} {
       allow read: if true;
-      allow create, delete: if isAdmin();
-      allow update: if (isAdmin() && validAdminAuctionUpdate()) || validCaptainAuctionUpdate(auctionId);
+      allow create, delete: if canAdminWrite('');
+      allow update: if (canAdminWrite('') && validAdminAuctionUpdate()) || validCaptainAuctionUpdate('', auctionId);
 
       match /sealedBids/{bidId} {
-        allow get: if isSealedBidReadable(auctionId, bidId);
+        allow get: if isSealedBidReadable('', auctionId, bidId);
         // Never allow listing sealed bids while an auction is live or paused.
-        allow list: if isAdmin() && (
-          !exists(/databases/$(database)/documents/auctions/$(auctionId))
-          || get(/databases/$(database)/documents/auctions/$(auctionId)).data.status == 'finalized'
-        );
-        allow create: if validSealedBidCreate(auctionId, bidId);
+        allow list: if canListSealedBids('', auctionId);
+        allow create: if validSealedBidCreate('', auctionId, bidId);
         allow update: if false;
-        allow delete: if isAdmin();
+        allow delete: if canAdminWrite('');
       }
     }
 
     match /meta/{docId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if canAdminWrite('');
     }
 
     // Deleted sessions and tournaments, kept 30 days so admins can restore them.
     match /trash/{id} {
-      allow read, write: if isAdmin();
+      allow read: if isAdmin('');
+      allow write: if canAdminWrite('');
     }
 
     // The admin list itself stays private. A signed-in user may check their own entry.
     match /admins/{email} {
       allow get: if request.auth != null && signedInEmail() == email;
-      allow read: if isAdmin();
-      allow write: if isAdmin() && email == email.lower();
+      allow read: if isAdmin('');
+      allow write: if canAdminWrite('') && email == email.lower();
     }
 
     // Which Google account belongs to which player. Private: admins, and each person for
     // their own entry (that's how the app knows whose profile is "yours").
     match /links/{email} {
       allow get: if request.auth != null && signedInEmail() == email;
-      allow read: if isAdmin();
-      allow create, update: if isAdmin() && email == email.lower() && request.resource.data.playerId is string;
-      allow delete: if isAdmin();
+      allow read: if isAdmin('');
+      allow create, update: if canAdminWrite('') && email == email.lower() && request.resource.data.playerId is string;
+      allow delete: if canAdminWrite('');
     }
 
     // "This is me": a signed-in, not yet linked person asking to be linked to an existing player.
     // Private like the links: only admins and the person themselves see it.
     match /claims/{email} {
       allow get: if request.auth != null && signedInEmail() == email;
-      allow read: if isAdmin();
-      allow create, update: if verified() && signedInEmail() == email && email == email.lower() && !hasLink()
-        && request.resource.data.keys().hasOnly(['playerId', 'name', 'at'])
-        && request.resource.data.playerId is string && request.resource.data.playerId.size() > 0 && request.resource.data.playerId.size() <= 64
-        && exists(/databases/$(database)/documents/players/$(request.resource.data.playerId))
-        && request.resource.data.name is string && request.resource.data.name.size() <= 60
-        && request.resource.data.at is number;
-      allow delete: if isAdmin() || (request.auth != null && signedInEmail() == email);
+      allow read: if isAdmin('');
+      allow create, update: if validClaimWrite('', email);
+      allow delete: if canAdminWrite('') || (groupActive('') && request.auth != null && signedInEmail() == email);
     }
   }
 }

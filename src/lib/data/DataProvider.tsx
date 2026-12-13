@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { collection, doc, onSnapshot, query, where, type FirestoreError } from 'firebase/firestore';
+import { onSnapshot, query, where, type FirestoreError } from 'firebase/firestore';
 import { computeRatings } from '../engine/rating';
 import { tournamentHistory } from '../engine/tournament';
-import { db } from '../firebase';
+import { displayGroupName, recordVisitedGroup } from '../groups';
 import { playerPath } from '../slug';
 import type { HistorySession, PlannedSession, Player, Session, Tournament } from '../types';
-import { DataContext, type DataValue } from './context';
+import { DataContext, useGroup, type DataValue } from './context';
 import { toConfig, toHistoryMap, toPlanned, toPlayer, toSession, toTournament } from './convert';
+import { groupRefs } from './groupScope';
 
 /** A listener's failure in plain words (the banner says live updates stopped). */
 function explain(e: FirestoreError): string {
@@ -27,10 +28,11 @@ function finishedHistory(list: Tournament[]): Record<string, HistorySession> {
 }
 
 /**
- * Live listeners shared by every page. A visit costs roughly one read per player plus a few more:
- * the history cache, the settings, any live session and the next planned session.
+ * Live listeners shared by every page inside a group. A visit costs roughly one read per player plus
+ * a few more: the history cache, the settings, any live session and the next planned session.
  */
 export function DataProvider({ children }: { children: ReactNode }) {
+  const { group, href } = useGroup();
   const [players, setPlayers] = useState<Player[] | null>(null);
   const [history, setHistory] = useState<Record<string, HistorySession> | null>(null);
   const [config, setConfig] = useState(toConfig(undefined));
@@ -43,6 +45,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    const refs = groupRefs({ slug: group.slug, storage: group.storage });
     const failed = (what: string) => (e: FirestoreError) => {
       console.error(`Firestore listener failed (${what}):`, e);
       setErrors((x) => ({ ...x, [what]: explain(e) }));
@@ -57,7 +60,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     let finishedKey: string | null = null;
     const unsubs = [
       onSnapshot(
-        collection(db, 'players'),
+        refs.players,
         (snap) => {
           setPlayers(snap.docs.map((d) => toPlayer(d.id, d.data())));
           fine('players');
@@ -65,16 +68,16 @@ export function DataProvider({ children }: { children: ReactNode }) {
         failed('players'),
       ),
       onSnapshot(
-        doc(db, 'meta', 'history'),
+        refs.historyRef,
         (snap) => {
           setHistory(toHistoryMap(snap.data()));
           fine('history');
         },
         failed('history'),
       ),
-      onSnapshot(doc(db, 'meta', 'config'), (snap) => setConfig(toConfig(snap.data())), failed('config')),
+      onSnapshot(refs.configRef, (snap) => setConfig(toConfig(snap.data())), failed('config')),
       onSnapshot(
-        query(collection(db, 'sessions'), where('status', '==', 'live')),
+        query(refs.sessions, where('status', '==', 'live')),
         (snap) => {
           setLiveSessions(snap.docs.map((d) => toSession(d.id, d.data())).sort((a, b) => b.date.localeCompare(a.date)));
           fine('sessions');
@@ -82,7 +85,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         failed('sessions'),
       ),
       onSnapshot(
-        query(collection(db, 'events'), where('status', '==', 'planned')),
+        query(refs.events, where('status', '==', 'planned')),
         (snap) =>
           setPlanned(
             snap.docs
@@ -93,7 +96,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       ),
       // Team tournaments are few and small; the live one updates point by point while it's scored.
       onSnapshot(
-        collection(db, 'tournaments'),
+        refs.tournaments,
         (snap) => {
           const list = snap.docs
             .map((d) => toTournament(d.id, d.data()))
@@ -113,7 +116,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
       ),
     ];
     return () => unsubs.forEach((u) => u());
-  }, [attempt]);
+  }, [group.slug, group.storage, attempt]);
+
+  // Remember this group on this device (for '/' resume & multi-group switcher) and set page title.
+  const label = displayGroupName(group, config.groupName);
+  useEffect(() => {
+    recordVisitedGroup(group.slug, label, group.archived);
+    document.title = `${label} · Badminton Stats`;
+  }, [group.slug, label, group.archived]);
 
   const retry = useCallback(() => {
     setErrors({});
@@ -129,13 +139,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const value = useMemo<DataValue>(() => {
     const list = [...(players ?? [])].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
     const byId = new Map(list.map((p) => [p.id, p]));
-    const paths = new Map(list.map((p) => [p.id, playerPath(list, p.id)]));
+    const paths = new Map(list.map((p) => [p.id, href(playerPath(list, p.id))]));
     const problems = Object.values(errors);
     return {
       players: list,
       playersById: byId,
       nameOf: (id) => byId.get(id)?.name ?? 'Unknown',
-      pathOf: (id) => paths.get(id) ?? `/players/${id}`,
+      pathOf: (id) => paths.get(id) ?? href(`/players/${id}`),
       history: allHistory,
       sessionHistory: history ?? {},
       ratings: table.ratings,
@@ -149,7 +159,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       connectionError: problems[0] ?? null,
       retry,
     };
-  }, [players, history, allHistory, table, config, liveSessions, planned, tournaments, errors, retry]);
+  }, [players, history, allHistory, table, config, liveSessions, planned, tournaments, errors, retry, href]);
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
 }

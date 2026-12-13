@@ -420,3 +420,19 @@ export interface LinkClaim {
   name: string;
   at: number;
 }
+
+// ---------------------------------------------------------------- groups
+
+/** Where a group's Firestore collections live: root (default group) or under /groups/{slug}/. */
+export type GroupStorage = 'root' | 'subcollection';
+
+/** Metadata document for a badminton group (stored at /groups/{slug}). */
+export interface GroupMeta {
+  slug: string;
+  name: string;
+  storage: GroupStorage;
+  archived: boolean;
+  createdAt: number;
+  createdBy?: string;
+}
+

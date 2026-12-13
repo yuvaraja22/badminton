@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { CalendarPlus, Check, Hourglass, Minus, MoreVertical, Pencil, Play, Plus, Repeat, Share2, Trash2, X } from 'lucide-react';
-import { useAuth, useData } from '../../lib/data/context';
+import { useAuth, useData, useGroup } from '../../lib/data/context';
 import {
   cancelPlannedSession,
   createTournament,
@@ -16,6 +16,7 @@ import { rsvpLists } from '../../lib/engine/rsvp';
 import { DEFAULT_TOURNAMENT_NAME } from '../../lib/engine/tournament';
 import { addDaysISO, dateParts, dayDate, formatTime, longDate, nextWeekendISO, shortDate, todayISO } from '../../lib/format';
 import { usingEmulators } from '../../lib/firebase';
+import { displayGroupName } from '../../lib/groups';
 import { cn } from '../../lib/cn';
 import { shareLink } from '../../lib/share';
 import { MAX_GUESTS, type PlannedSession, type PlayerId, type RsvpStatus } from '../../lib/types';
@@ -164,8 +165,9 @@ function MyAnswer({ next, playerId, waitPlace }: { next: PlannedSession; playerI
 
 /** One planned session or tournament: who's in, the waitlist, an RSVP for linked players and admin controls. */
 export function PlannedCard({ next, compact }: { next: PlannedSession; compact?: boolean }) {
-  const { nameOf, playersById } = useData();
+  const { nameOf, playersById, config } = useData();
   const { isAdmin, playerId, user, signIn } = useAuth();
+  const { group, archived, href, fullUrl } = useGroup();
   const navigate = useNavigate();
   const [dialog, setDialog] = useState<'edit' | 'cancel' | null>(null);
 
@@ -176,23 +178,24 @@ export function PlannedCard({ next, compact }: { next: PlannedSession; compact?:
   const guestsTotal = Object.entries(lists.guests)
     .filter(([id]) => lists.confirmed.includes(id))
     .reduce((s, [, g]) => s + g, 0);
+  const groupLabel = displayGroupName(group, config.groupName);
 
   const start = () => {
-    if (!tournament) return navigate(`/sessions/new?event=${next.id}`);
+    if (!tournament) return navigate(href(`/sessions/new?event=${next.id}`));
     // The tournament takes over the plan; everyone who said they're in is listed first when picking teams.
     const id = createTournament({ name: next.name ?? DEFAULT_TOURNAMENT_NAME, date: next.date, invited: lists.confirmed });
     markPlannedStarted(next, id);
-    navigate(`/tournaments/${id}?tab=teams`);
+    navigate(href(`/tournaments/${id}?tab=teams`));
   };
 
   const invite = () => {
     const when = [dayDate(next.date), next.time && formatTime(next.time), next.note].filter(Boolean).join(' · ');
     const count = `${lists.spots} in so far${next.cap ? ` (of ${next.cap})` : ''}`;
     shareLink({
-      title: tournament ? (next.name ?? 'Badminton tournament') : 'Badminton',
-      text: `${tournament ? `${next.name}: ` : 'Badminton: '}${when}. ${count}. Say if you're in:`,
+      title: tournament ? (next.name ?? `${groupLabel} tournament`) : groupLabel,
+      text: `${tournament ? `${next.name}: ` : `${groupLabel}: `}${when}. ${count}. Say if you're in:`,
       // Opens this plan itself (and, once it has started, the session or tournament it became).
-      url: `${window.location.origin}/next/${next.id}`,
+      url: fullUrl(`/next/${next.id}`),
     });
   };
 
@@ -269,15 +272,16 @@ export function PlannedCard({ next, compact }: { next: PlannedSession; compact?:
         )}
         {lists.out.length > 0 && <p className="text-xs text-muted">Can't make it: {lists.out.map(nameOf).join(', ')}</p>}
 
-        {playerId && playersById.has(playerId) ? (
-          <MyAnswer next={next} playerId={playerId} waitPlace={waitPlace} />
-        ) : !user ? (
-          <Button variant="secondary" size="sm" onClick={() => signIn(usingEmulators ? 'admin@example.com' : undefined)}>
-            Sign in to RSVP
-          </Button>
-        ) : (
-          !isAdmin && <p className="text-xs text-muted">To RSVP, open your profile under Players and tap “This is me”.</p>
-        )}
+        {!archived &&
+          (playerId && playersById.has(playerId) ? (
+            <MyAnswer next={next} playerId={playerId} waitPlace={waitPlace} />
+          ) : !user ? (
+            <Button variant="secondary" size="sm" onClick={() => signIn(usingEmulators ? 'admin@example.com' : undefined)}>
+              Sign in to RSVP
+            </Button>
+          ) : (
+            !isAdmin && <p className="text-xs text-muted">To RSVP, open your profile under Players and tap “This is me”.</p>
+          ))}
 
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" size="sm" onClick={invite}>

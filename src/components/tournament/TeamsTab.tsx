@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { Check, Gavel, Pencil, UserPlus } from 'lucide-react';
 import { cn } from '../../lib/cn';
-import { useData } from '../../lib/data/context';
+import { useData, useGroup } from '../../lib/data/context';
 import { createPlayer, saveTeams } from '../../lib/data/mutations';
 import { playerTeam, tournamentMatches } from '../../lib/engine/tournament';
 import { matchCode } from '../../lib/format';
@@ -235,6 +235,7 @@ function TeamList({ t, team }: { t: Tournament; team: TeamKey }) {
 }
 
 function AuctionCallout({ t, active }: { t: Tournament; active: boolean }) {
+  const { href } = useGroup();
   return (
     <Card className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
       <div className="min-w-0">
@@ -245,7 +246,7 @@ function AuctionCallout({ t, active }: { t: Tournament; active: boolean }) {
             : 'Let two playing captains bid live (open or sealed) to build Team A and Team B.'}
         </p>
       </div>
-      <Link to={`/tournaments/${t.id}/auction`}>
+      <Link to={href(`/tournaments/${t.id}/auction`)}>
         <Button size="sm" variant={active ? 'accent' : 'secondary'}>
           <Gavel size={15} /> {active ? 'Open auction' : 'Start auction'}
         </Button>
@@ -255,6 +256,7 @@ function AuctionCallout({ t, active }: { t: Tournament; active: boolean }) {
 }
 
 export function TeamsTab({ t, isAdmin, auctionActive = false }: { t: Tournament; isAdmin: boolean; auctionActive?: boolean }) {
+  const { href } = useGroup();
   const [, setParams] = useSearchParams();
   const first = !t.teams.a.players.length && !t.teams.b.players.length;
   // Separate explicit user-triggered editing from initial empty-team setup so finalizing an auction
@@ -293,7 +295,7 @@ export function TeamsTab({ t, isAdmin, auctionActive = false }: { t: Tournament;
             <Pencil size={16} /> Edit teams
           </Button>
           {canAuction && (
-            <Link to={`/tournaments/${t.id}/auction`} className="flex-1">
+            <Link to={href(`/tournaments/${t.id}/auction`)} className="flex-1">
               <Button variant="secondary" block>
                 <Gavel size={16} /> Auction teams
               </Button>

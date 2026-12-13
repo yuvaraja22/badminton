@@ -2,11 +2,12 @@ import clsx from 'clsx';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { ChevronLeft, Pencil, Share2 } from 'lucide-react';
-import { useAuth, useData } from '../lib/data/context';
+import { useAuth, useData, useGroup } from '../lib/data/context';
 import { playerProfile } from '../lib/engine/alltime';
 import { partnerOf, sideOf, teamOf, otherSide, winnerSide } from '../lib/engine/games';
 import type { RelationLine } from '../lib/engine/stats';
 import { oneDecimal, pct, pctRound, shortDate, signed } from '../lib/format';
+import { displayGroupName } from '../lib/groups';
 import { levelName } from '../lib/levels';
 import { shareLink } from '../lib/share';
 import { findPlayer } from '../lib/slug';
@@ -47,10 +48,11 @@ function RelationTable({ rows, title, subtitle }: { rows: RelationLine[]; title:
 }
 
 export default function PlayerPage() {
-  // The URL ends with the player's name (/players/vikram); older links with the id still work.
+  // The URL ends with the player's name (/:group/players/vikram); older links with the id still work.
   const { id: param = '' } = useParams();
-  const { players, history, nameOf, pathOf, ready } = useData();
+  const { players, history, nameOf, pathOf, config, ready } = useData();
   const { isAdmin, playerId: myPlayerId } = useAuth();
+  const { group, archived, href } = useGroup();
   const navigate = useNavigate();
   const location = useLocation();
   const [editing, setEditing] = useState(false);
@@ -69,17 +71,18 @@ export default function PlayerPage() {
   if (!player) {
     return (
       <Empty title="Player not found">
-        The name in the link may have changed. <Link to="/players" className="font-semibold underline">See all players</Link>
+        The name in the link may have changed. <Link to={href('/players')} className="font-semibold underline">See all players</Link>
       </Empty>
     );
   }
 
   const { line, sessions } = profile;
   const isMe = myPlayerId === player.id;
+  const groupLabel = displayGroupName(group, config.groupName);
 
   return (
     <div className="space-y-4">
-      <Link to="/players" className="inline-flex items-center gap-1 text-sm text-muted hover:text-ink">
+      <Link to={href('/players')} className="inline-flex items-center gap-1 text-sm text-muted hover:text-ink">
         <ChevronLeft size={16} /> Players
       </Link>
 
@@ -101,22 +104,22 @@ export default function PlayerPage() {
               size="sm"
               onClick={() =>
                 shareLink({
-                  title: `${player.name} · Badminton Stats`,
+                  title: `${player.name} · ${groupLabel}`,
                   text: line
-                    ? `${player.name}'s badminton record: ${line.won}-${line.lost} (${pct(line.winRate)} wins) in ${line.played} matches.`
-                    : `${player.name}'s badminton profile.`,
+                    ? `${player.name}'s badminton record (${groupLabel}): ${line.won}-${line.lost} (${pct(line.winRate)} wins) in ${line.played} matches.`
+                    : `${player.name}'s badminton profile (${groupLabel}).`,
                   url: `${window.location.origin}${pathOf(player.id)}`,
                 })
               }
             >
               <Share2 size={14} /> Share
             </Button>
-            {(isAdmin || isMe) && (
+            {(isAdmin || (isMe && !archived)) && (
               <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>
                 <Pencil size={14} /> Edit
               </Button>
             )}
-            {!isAdmin && <ClaimButton player={player} />}
+            {!isAdmin && !archived && <ClaimButton player={player} />}
           </>
         }
       />

@@ -57,9 +57,17 @@ Runs for free on **Vercel (Hobby)** with **Firebase Firestore + Auth (Spark plan
   to either team or both before saving teams to the tournament.
 - **Play.** Sessions and tournaments in one list (live first, then coming up, then newest). **New** asks Session or
   Tournament.
-- **Roles.** Anyone with the link can view. **Admins** (Google sign-in) run sessions and manage players.
+- **Multiple isolated groups.** Host separate badminton groups (e.g. `/bangalore`, `/chennai`) on one deployment and
+  Firebase project. Each group has its own isolated players, sessions, tournaments, ratings, leaderboards, admins, and
+  backups. Groups are unlisted (no public directory): anyone with a group's link can view it without signing in, and
+  opening `/` (or the installed home-screen app) resumes whichever group that phone used last. Existing unprefixed
+  links (`/sessions/…`, `/tournaments/…`, `/players/…`, `/next/…`) automatically route to `/bangalore/…`.
+- **Roles.** Anyone with a group's link can view. **Group admins** (Google sign-in) run sessions and manage players for
+  their group only. **App owners** (`/superAdmins/{email}`) create new groups, assign their initial admins, archive or
+  delete empty groups at `/groups`, and can step into any group for support.
 - **Player accounts.** An admin links a player to their Google email (player → Edit → Linked Google account). That
   player can then edit their own photo, name, bio and playing style, RSVP to the next session and see a personal **Me** tab.
+  The same Google account can link independently to a profile in each group they play in.
 - **"This is me".** Someone signed in with Google but not linked yet taps **This is me** on their profile (or picks their
   name on the Me tab); an admin approves it on the Admin page (a dot on Admin says one is waiting).
 - **Next up.** Admins plan sessions or tournaments (or start one now); players tap **I'm in** or **Can't make
@@ -107,7 +115,7 @@ npm run emulator:admin
 npm run dev
 ```
 
-Open http://localhost:5173, tap **Sign in** (top right) and sign in as `admin@example.com`.
+Open http://localhost:5173, tap **Sign in** (top right) and sign in as `admin@example.com` (which is added to both Bangalore's `admins` and global `superAdmins`). Visit `/groups` or tap the group name in the header to create additional groups like `chennai`.
 Emulator data is temporary and resets when the emulators stop.
 
 ## Put it online
@@ -134,9 +142,10 @@ Emulator data is temporary and resets when the emulators stop.
    firebase deploy --only firestore
    ```
 
-6. **Make yourself the first admin.** In Firestore → *Start collection* `admins` → Document ID = your Google email
-   in lowercase (e.g. `you@gmail.com`) → add any field (e.g. `addedAt`, number, `1`). You can add co-admins later
-   from the app's **Admin** page.
+6. **Make yourself an app owner (and first admin).** In Firestore → *Start collection* `superAdmins` → Document ID = your
+   Google email in lowercase (e.g. `you@gmail.com`) → add any field (e.g. `addedAt`, number, `1`). Also add yourself to
+   `admins` for the default group (`/bangalore`). You can create new groups (like `/chennai`) and assign their group
+   admins anytime from `/groups` in the app.
 
 ### 2. Vercel (free Hobby plan)
 
@@ -147,8 +156,10 @@ Emulator data is temporary and resets when the emulators stop.
 
 ### 3. First run
 
-Open the site, tap **Sign in** (top right) and use the Google account you made admin. To give a player their own login,
-open their profile → **Edit** → **Linked Google account** and enter their Gmail address.
+Open the site, tap **Sign in** (top right) and use your Google account. To give a player their own login,
+open their profile → **Edit** → **Linked Google account** and enter their Gmail address. To add another group (e.g. for
+friends in Chennai), open `/groups` (or **Admin → Manage all groups**), tap **New group**, enter their name, URL slug,
+and initial admin Gmail(s), and share their group link on WhatsApp.
 
 ## How "Next match" decides
 

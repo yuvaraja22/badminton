@@ -8,6 +8,7 @@ import { toGroupMeta } from '../../lib/data/convert';
 import { DataProvider } from '../../lib/data/DataProvider';
 import { GroupProvider } from '../../lib/data/GroupProvider';
 import { groupMetaDoc } from '../../lib/data/groupScope';
+import { useAllGroups } from '../../lib/data/useAllGroups';
 import {
   DEFAULT_GROUP_SLUG,
   defaultRootGroup,
@@ -57,7 +58,10 @@ function StandaloneShell({ children }: { children: React.ReactNode }) {
 
 function GroupNotFound({ slug, error }: { slug: string; error?: string | null }) {
   const { isSuperAdmin } = useUserAuth();
-  const visited = getVisitedGroups().filter((g) => g.slug !== slug);
+  const allGroups = useAllGroups();
+  const options = allGroups
+    ? allGroups.filter((g) => !g.archived && g.slug !== slug).map((g) => ({ slug: g.slug, name: g.name }))
+    : getVisitedGroups().filter((g) => g.slug !== slug);
   return (
     <StandaloneShell>
       <Empty title={error ? "Couldn't load this group" : 'Group not found'}>
@@ -65,12 +69,12 @@ function GroupNotFound({ slug, error }: { slug: string; error?: string | null })
           <p>{error}</p>
         ) : (
           <p>
-            No badminton group exists at <code>/{slug}</code>. Check the link you were sent.
+            No badminton group exists at <code>/{slug}</code>. Pick an active group below or check the link you were sent.
           </p>
         )}
         <div className="mt-4 flex flex-wrap justify-center gap-2">
-          {visited.length > 0 ? (
-            visited.slice(0, 3).map((g) => (
+          {options.length > 0 ? (
+            options.slice(0, 6).map((g) => (
               <Link key={g.slug} to={groupHref(g.slug)}>
                 <Button variant="secondary" size="sm">
                   Open {g.name}

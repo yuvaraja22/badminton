@@ -59,9 +59,9 @@ Runs for free on **Vercel (Hobby)** with **Firebase Firestore + Auth (Spark plan
   Tournament.
 - **Multiple isolated groups.** Host separate badminton groups (e.g. `/bangalore`, `/chennai`) on one deployment and
   Firebase project. Each group has its own isolated players, sessions, tournaments, ratings, leaderboards, admins, and
-  backups. Groups are unlisted (no public directory): anyone with a group's link can view it without signing in, and
-  opening `/` (or the installed home-screen app) resumes whichever group that phone used last. Existing unprefixed
-  links (`/sessions/…`, `/tournaments/…`, `/players/…`, `/next/…`) automatically route to `/bangalore/…`.
+  backups. Anyone can switch between active groups from the header dropdown (or `/groups`), and opening `/` (or the
+  installed home-screen app) automatically reopens whichever group that phone used last. Existing unprefixed links
+  (`/sessions/…`, `/tournaments/…`, `/players/…`, `/next/…`) automatically route to `/bangalore/…`.
 - **Roles.** Anyone with a group's link can view. **Group admins** (Google sign-in) run sessions and manage players for
   their group only. **App owners** (`/superAdmins/{email}`) create new groups, assign their initial admins, archive or
   delete empty groups at `/groups`, and can step into any group for support.

@@ -42,6 +42,7 @@ import {
   getVisitedGroups,
   groupHref,
   MAX_GROUP_NAME,
+  recordVisitedGroup,
   slugifyGroupName,
   subscribeVisitedGroups,
   validateGroupSlug,
@@ -549,7 +550,7 @@ function SuperAdminsCard() {
 
 export default function GroupsPage() {
   const { user, isSuperAdmin, loading, signIn } = useUserAuth();
-  const allGroups = useAllGroups(isSuperAdmin);
+  const allGroups = useAllGroups();
   const visited = useSyncExternalStore(subscribeVisitedGroups, getVisitedGroups, () => []);
   const [createOpen, setCreateOpen] = useState(false);
   const [adminsFor, setAdminsFor] = useState<GroupMeta | null>(null);
@@ -571,18 +572,33 @@ export default function GroupsPage() {
   }
 
   if (!isSuperAdmin) {
+    const publicActive = allGroups
+      ? allGroups.filter((g) => !g.archived).map((g) => ({ slug: g.slug, name: g.name }))
+      : visited;
+    const lastSlug = getLastGroupSlug();
     return (
       <GroupsShell>
         <div className="space-y-4">
-          {visited.length > 0 && (
+          {publicActive.length > 0 && (
             <Card>
-              <CardHeader title="Your groups" subtitle="Groups you've opened on this device." action={<Layers size={18} className="text-muted" />} />
+              <CardHeader
+                title="Groups"
+                subtitle="Pick a group to open. This device remembers whichever group you open last."
+                action={<Layers size={18} className="text-muted" />}
+              />
               <ul className="divide-y divide-line pt-1">
-                {visited.map((g) => (
+                {publicActive.map((g) => (
                   <li key={g.slug}>
-                    <Link to={groupHref(g.slug)} className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-surface-2">
+                    <Link
+                      to={groupHref(g.slug)}
+                      onClick={() => recordVisitedGroup(g.slug, g.name, false)}
+                      className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-surface-2"
+                    >
                       <span className="min-w-0">
-                        <span className="block truncate font-bold">{g.name}</span>
+                        <span className="flex items-center gap-2">
+                          <span className="truncate font-bold">{g.name}</span>
+                          {publicActive.length > 1 && g.slug === lastSlug && <Badge tone="info">Last opened</Badge>}
+                        </span>
                         <span className="block text-xs text-muted">/{g.slug}</span>
                       </span>
                       <ChevronRight size={18} className="shrink-0 text-muted" />
@@ -651,7 +667,7 @@ export default function GroupsPage() {
         <Card>
           <CardHeader
             title={`Active groups (${active.length})`}
-            subtitle="Groups are unlisted — share each group's link directly with its players."
+            subtitle="Everyone can switch between active groups in the header; each phone reopens its last-used group."
             action={<Layers size={18} className="text-muted" />}
           />
           {allGroups === null ? (
@@ -664,7 +680,11 @@ export default function GroupsPage() {
                 const isRoot = g.storage === 'root' || g.slug === DEFAULT_GROUP_SLUG;
                 return (
                   <li key={g.slug} className="flex items-center gap-2 px-4 py-3">
-                    <Link to={groupHref(g.slug)} className="min-w-0 flex-1 group">
+                    <Link
+                      to={groupHref(g.slug)}
+                      onClick={() => recordVisitedGroup(g.slug, g.name, false)}
+                      className="min-w-0 flex-1 group"
+                    >
                       <span className="flex items-center gap-2">
                         <span className="truncate font-bold group-hover:underline">{g.name}</span>
                         {isRoot && <Badge tone="info">Default</Badge>}
@@ -674,7 +694,11 @@ export default function GroupsPage() {
                     <Button variant="ghost" size="sm" onClick={() => shareGroup(g)} aria-label={`Share ${g.name} link`}>
                       <Share2 size={15} />
                     </Button>
-                    <Link to={groupHref(g.slug)} aria-label={`Open ${g.name}`}>
+                    <Link
+                      to={groupHref(g.slug)}
+                      onClick={() => recordVisitedGroup(g.slug, g.name, false)}
+                      aria-label={`Open ${g.name}`}
+                    >
                       <Button variant="secondary" size="sm">
                         Open <ExternalLink size={14} />
                       </Button>

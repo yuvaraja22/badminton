@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { BadgeCheck, Clock } from 'lucide-react';
-import { useAuth } from '../../lib/data/context';
+import { useAuth, useGroup } from '../../lib/data/context';
 import { cancelLinkRequest, requestLink } from '../../lib/data/mutations';
 import { toast } from '../../lib/toast';
 import type { Player } from '../../lib/types';
@@ -12,8 +12,9 @@ import { Button } from '../ui/Button';
  */
 export function ClaimButton({ player, size = 'sm' }: { player: Player; size?: 'sm' | 'md' }) {
   const { user, playerId, claim } = useAuth();
+  const { archived } = useGroup();
   const [busy, setBusy] = useState(false);
-  if (!user?.email || playerId) return null;
+  if (archived || !user?.email || playerId) return null;
   const email = user.email;
   const mine = claim?.playerId === player.id;
 

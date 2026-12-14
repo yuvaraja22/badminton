@@ -17,12 +17,14 @@ export function Menu({
   items,
   label = 'More actions',
   triggerClassName,
+  align = 'right',
 }: {
   trigger: ReactNode;
   items: MenuItem[];
   label?: string;
   /** Replaces the round icon-button look, e.g. for a labelled button. */
   triggerClassName?: string;
+  align?: 'left' | 'right';
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -54,7 +56,13 @@ export function Menu({
         {trigger}
       </button>
       {open && (
-        <div role="menu" className="animate-rise absolute right-0 z-30 mt-1.5 w-60 overflow-hidden rounded-2xl border border-line bg-surface p-1.5 shadow-2xl">
+        <div
+          role="menu"
+          className={cn(
+            'animate-rise absolute z-30 mt-1.5 w-60 overflow-hidden rounded-2xl border border-line bg-surface p-1.5 shadow-2xl',
+            align === 'left' ? 'left-0' : 'right-0',
+          )}
+        >
           {items.map((it) => (
             <button
               key={it.label}

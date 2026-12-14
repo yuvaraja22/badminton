@@ -1,4 +1,4 @@
-import { collection, deleteDoc, doc, getDocs, runTransaction, setDoc, writeBatch } from 'firebase/firestore';
+import { deleteDoc, doc, getDocs, runTransaction, setDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { newId } from '../../ids';
 import {
@@ -24,15 +24,16 @@ import {
 } from '../../engine/auction';
 import type { Auction, LotSettlement, PlayerId, SealedBidDoc, TeamKey } from '../../types';
 import { toAuction } from '../convert';
-import { auctionsCol, tournamentsCol, tracked } from './core';
+import { groupRefs, tracked, type GroupTarget } from './core';
 
-const auctionRef = (id: string) => doc(auctionsCol, id);
-const sealedBidsCol = (auctionId: string) => collection(db, 'auctions', auctionId, 'sealedBids');
-const sealedBidRef = (auctionId: string, sealedKey: string, team: TeamKey) => doc(sealedBidsCol(auctionId), `${sealedKey}_${team}`);
+const auctionRef = (id: string, target?: GroupTarget) => doc(groupRefs(target).auctions, id);
+const sealedBidsCol = (auctionId: string, target?: GroupTarget) => groupRefs(target).sealedBids(auctionId);
+const sealedBidRef = (auctionId: string, sealedKey: string, team: TeamKey, target?: GroupTarget) =>
+  groupRefs(target).sealedBidDoc(auctionId, `${sealedKey}_${team}`);
 
 /** Delete every sealedBids doc under an auction in <= 450-op chunks (caller must delete/finalize parent first). */
-export async function cleanupAuctionSealedBids(auctionId: string): Promise<void> {
-  const snap = await getDocs(sealedBidsCol(auctionId));
+export async function cleanupAuctionSealedBids(auctionId: string, target?: GroupTarget): Promise<void> {
+  const snap = await getDocs(sealedBidsCol(auctionId, target));
   if (snap.empty) return;
   const CHUNK = 450;
   for (let i = 0; i < snap.docs.length; i += CHUNK) {
@@ -47,22 +48,24 @@ export async function cleanupAuctionSealedBids(auctionId: string): Promise<void>
  * Uses a fresh unique runId so lot keys can never collide across runs, and cleans up old sealedBids.
  */
 export async function createAuction(input: CreateAuctionInput): Promise<void> {
+  const target = groupRefs().target;
   const data = buildInitialAuction({ ...input, runId: input.runId ?? newId() });
   await tracked(
     (async () => {
       // deleteDoc succeeds even when no doc exists, unlocking list+cleanup on any old sealedBids.
-      await deleteDoc(auctionRef(input.tournamentId));
-      await cleanupAuctionSealedBids(input.tournamentId);
-      await setDoc(auctionRef(input.tournamentId), data);
+      await deleteDoc(auctionRef(input.tournamentId, target));
+      await cleanupAuctionSealedBids(input.tournamentId, target);
+      await setDoc(auctionRef(input.tournamentId, target), data);
     })(),
   );
 }
 
 /** Open the next player on the auction block (also writes an auto-pass sealed doc if one team is full). */
 export async function openAuctionLot(auctionId: string, playerId: PlayerId): Promise<void> {
+  const target = groupRefs().target;
   await tracked(
     runTransaction(db, async (tx) => {
-      const ref = auctionRef(auctionId);
+      const ref = auctionRef(auctionId, target);
       const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('Auction not found.');
       const cur = toAuction(snap.id, snap.data());
@@ -80,7 +83,7 @@ export async function openAuctionLot(auctionId: string, playerId: PlayerId): Pro
         for (const k of TEAM_KEYS) {
           if (isTeamFull(next, k)) {
             const passDoc: SealedBidDoc = { lotId: lot.id, subRound: lot.subRound, team: k, amount: null, at: now };
-            tx.set(sealedBidRef(auctionId, lot.sealedKey, k), passDoc);
+            tx.set(sealedBidRef(auctionId, lot.sealedKey, k, target), passDoc);
           }
         }
       }
@@ -90,9 +93,10 @@ export async function openAuctionLot(auctionId: string, playerId: PlayerId): Pro
 
 /** Captain places a bid in Open Ascending mode (transaction prevents concurrent overwrite races). */
 export async function placeOpenBid(auctionId: string, team: TeamKey, amount: number): Promise<Auction> {
+  const target = groupRefs().target;
   return tracked(
     runTransaction(db, async (tx) => {
-      const ref = auctionRef(auctionId);
+      const ref = auctionRef(auctionId, target);
       const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('Auction not found.');
       const cur = toAuction(snap.id, snap.data());
@@ -110,9 +114,10 @@ export async function placeOpenBid(auctionId: string, team: TeamKey, amount: num
 
 /** Captain taps Pass in Open Ascending mode (sells immediately to leader, or marks Unsold if both passed). */
 export async function passOpenLot(auctionId: string, team: TeamKey): Promise<Auction> {
+  const target = groupRefs().target;
   return tracked(
     runTransaction(db, async (tx) => {
-      const ref = auctionRef(auctionId);
+      const ref = auctionRef(auctionId, target);
       const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('Auction not found.');
       const cur = toAuction(snap.id, snap.data());
@@ -132,9 +137,10 @@ export async function passOpenLot(auctionId: string, team: TeamKey): Promise<Auc
 
 /** Admin gavel: sell the current Open Ascending lot to the highest bidder. */
 export async function adminSellLot(auctionId: string): Promise<void> {
+  const target = groupRefs().target;
   await tracked(
     runTransaction(db, async (tx) => {
-      const ref = auctionRef(auctionId);
+      const ref = auctionRef(auctionId, target);
       const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('Auction not found.');
       const next = applyAdminSell(toAuction(snap.id, snap.data()), Date.now());
@@ -150,15 +156,16 @@ export async function adminSellLot(auctionId: string): Promise<void> {
 
 /** Admin gavel: mark the current lot Unsold (deletes any unrevealed sealed bids if interrupting sealed bidding). */
 export async function adminUnsoldLot(auctionId: string): Promise<void> {
+  const target = groupRefs().target;
   await tracked(
     runTransaction(db, async (tx) => {
-      const ref = auctionRef(auctionId);
+      const ref = auctionRef(auctionId, target);
       const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('Auction not found.');
       const cur = toAuction(snap.id, snap.data());
       const next = applyAdminUnsold(cur, Date.now());
       if (cur.mode === 'sealed' && cur.currentLot?.phase === 'bidding') {
-        for (const k of TEAM_KEYS) tx.delete(sealedBidRef(auctionId, cur.currentLot.sealedKey, k));
+        for (const k of TEAM_KEYS) tx.delete(sealedBidRef(auctionId, cur.currentLot.sealedKey, k, target));
       }
       tx.update(ref, {
         currentLot: next.currentLot,
@@ -175,9 +182,10 @@ export async function adminUnsoldLot(auctionId: string): Promise<void> {
  * submission automatically flips currentLot.phase to 'revealed' and appends sealedKey to revealedKeys.
  */
 export async function submitSealedBid(auctionId: string, team: TeamKey, amount: number | null): Promise<Auction> {
+  const target = groupRefs().target;
   return tracked(
     runTransaction(db, async (tx) => {
-      const ref = auctionRef(auctionId);
+      const ref = auctionRef(auctionId, target);
       const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('Auction not found.');
       const cur = toAuction(snap.id, snap.data());
@@ -193,7 +201,7 @@ export async function submitSealedBid(auctionId: string, team: TeamKey, amount: 
         amount,
         at: now,
       };
-      tx.set(sealedBidRef(auctionId, lot.sealedKey, team), bidDoc);
+      tx.set(sealedBidRef(auctionId, lot.sealedKey, team, target), bidDoc);
       const patch: Record<string, unknown> = {
         currentLot: next.currentLot,
         updatedAt: next.updatedAt,
@@ -213,9 +221,10 @@ export async function adminSettleSealedLot(
   decision: { kind: 'sold'; team: TeamKey; amount: number; settledBy?: LotSettlement } | { kind: 'unsold' },
   nextPlayerId?: PlayerId | null,
 ): Promise<void> {
+  const target = groupRefs().target;
   await tracked(
     runTransaction(db, async (tx) => {
-      const ref = auctionRef(auctionId);
+      const ref = auctionRef(auctionId, target);
       const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('Auction not found.');
       const now = Date.now();
@@ -238,7 +247,7 @@ export async function adminSettleSealedLot(
         for (const k of TEAM_KEYS) {
           if (isTeamFull(next, k)) {
             const passDoc: SealedBidDoc = { lotId: lot.id, subRound: lot.subRound, team: k, amount: null, at: now + 1 };
-            tx.set(sealedBidRef(auctionId, lot.sealedKey, k), passDoc);
+            tx.set(sealedBidRef(auctionId, lot.sealedKey, k, target), passDoc);
           }
         }
       }
@@ -248,9 +257,10 @@ export async function adminSettleSealedLot(
 
 /** Admin starts an instant sealed tie-breaker sub-round strictly above `tiedAmount`. */
 export async function adminStartTieBreaker(auctionId: string, tiedAmount: number): Promise<void> {
+  const target = groupRefs().target;
   await tracked(
     runTransaction(db, async (tx) => {
-      const ref = auctionRef(auctionId);
+      const ref = auctionRef(auctionId, target);
       const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('Auction not found.');
       const now = Date.now();
@@ -260,7 +270,7 @@ export async function adminStartTieBreaker(auctionId: string, tiedAmount: number
       for (const k of TEAM_KEYS) {
         if (isTeamFull(next, k)) {
           const passDoc: SealedBidDoc = { lotId: lot.id, subRound: lot.subRound, team: k, amount: null, at: now };
-          tx.set(sealedBidRef(auctionId, lot.sealedKey, k), passDoc);
+          tx.set(sealedBidRef(auctionId, lot.sealedKey, k, target), passDoc);
         }
       }
     }),
@@ -269,9 +279,10 @@ export async function adminStartTieBreaker(auctionId: string, tiedAmount: number
 
 /** Admin restarts the current bidding/revealed lot fresh (deletes any unrevealed sealed bids atomically). */
 export async function adminRedoCurrentLot(auctionId: string): Promise<void> {
+  const target = groupRefs().target;
   await tracked(
     runTransaction(db, async (tx) => {
-      const ref = auctionRef(auctionId);
+      const ref = auctionRef(auctionId, target);
       const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('Auction not found.');
       const cur = toAuction(snap.id, snap.data());
@@ -279,7 +290,7 @@ export async function adminRedoCurrentLot(auctionId: string): Promise<void> {
       const next = applyRedoCurrentLot(cur, now);
       const lot = next.currentLot!;
       if (cur.mode === 'sealed' && cur.currentLot?.phase === 'bidding') {
-        for (const k of TEAM_KEYS) tx.delete(sealedBidRef(auctionId, cur.currentLot.sealedKey, k));
+        for (const k of TEAM_KEYS) tx.delete(sealedBidRef(auctionId, cur.currentLot.sealedKey, k, target));
       }
       tx.update(ref, {
         lotSeq: next.lotSeq,
@@ -292,7 +303,7 @@ export async function adminRedoCurrentLot(auctionId: string): Promise<void> {
         for (const k of TEAM_KEYS) {
           if (isTeamFull(next, k)) {
             const passDoc: SealedBidDoc = { lotId: lot.id, subRound: lot.subRound, team: k, amount: null, at: now };
-            tx.set(sealedBidRef(auctionId, lot.sealedKey, k), passDoc);
+            tx.set(sealedBidRef(auctionId, lot.sealedKey, k, target), passDoc);
           }
         }
       }
@@ -302,9 +313,10 @@ export async function adminRedoCurrentLot(auctionId: string): Promise<void> {
 
 /** Admin safety net: undo the last open bid on the active lot. */
 export async function adminUndoLastBid(auctionId: string): Promise<void> {
+  const target = groupRefs().target;
   await tracked(
     runTransaction(db, async (tx) => {
-      const ref = auctionRef(auctionId);
+      const ref = auctionRef(auctionId, target);
       const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('Auction not found.');
       const next = applyUndoLastBid(toAuction(snap.id, snap.data()), Date.now());
@@ -315,15 +327,16 @@ export async function adminUndoLastBid(auctionId: string): Promise<void> {
 
 /** Admin safety net: undo the last sale, refund purse, re-queue player, and scrub any interrupted unrevealed sealed bids. */
 export async function adminUndoLastSale(auctionId: string): Promise<void> {
+  const target = groupRefs().target;
   await tracked(
     runTransaction(db, async (tx) => {
-      const ref = auctionRef(auctionId);
+      const ref = auctionRef(auctionId, target);
       const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('Auction not found.');
       const cur = toAuction(snap.id, snap.data());
       const next = applyUndoLastSale(cur, Date.now());
       if (cur.mode === 'sealed' && cur.currentLot?.phase === 'bidding') {
-        for (const k of TEAM_KEYS) tx.delete(sealedBidRef(auctionId, cur.currentLot.sealedKey, k));
+        for (const k of TEAM_KEYS) tx.delete(sealedBidRef(auctionId, cur.currentLot.sealedKey, k, target));
       }
       tx.update(ref, {
         teams: next.teams,
@@ -343,9 +356,10 @@ export async function adminStartReauctionRound(
   strengthOf: (id: PlayerId) => number,
   nameOf: (id: PlayerId) => string,
 ): Promise<void> {
+  const target = groupRefs().target;
   await tracked(
     runTransaction(db, async (tx) => {
-      const ref = auctionRef(auctionId);
+      const ref = auctionRef(auctionId, target);
       const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('Auction not found.');
       const next = applyStartReauctionRound(toAuction(snap.id, snap.data()), strengthOf, nameOf, Date.now());
@@ -363,9 +377,10 @@ export async function adminStartReauctionRound(
 
 /** Transactionally clear a finished Sold/Unsold lot banner (never drops an active bidding/revealed lot). */
 export async function adminDismissLotBanner(auctionId: string): Promise<void> {
+  const target = groupRefs().target;
   await tracked(
     runTransaction(db, async (tx) => {
-      const ref = auctionRef(auctionId);
+      const ref = auctionRef(auctionId, target);
       const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('Auction not found.');
       const cur = toAuction(snap.id, snap.data());
@@ -381,9 +396,10 @@ export async function adminDismissLotBanner(auctionId: string): Promise<void> {
 
 /** Pause or resume an active auction (guarded against finalized auctions). */
 export async function adminSetAuctionStatus(auctionId: string, status: 'live' | 'paused'): Promise<void> {
+  const target = groupRefs().target;
   await tracked(
     runTransaction(db, async (tx) => {
-      const ref = auctionRef(auctionId);
+      const ref = auctionRef(auctionId, target);
       const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('Auction not found.');
       const cur = toAuction(snap.id, snap.data());
@@ -395,10 +411,11 @@ export async function adminSetAuctionStatus(auctionId: string, status: 'live' | 
 
 /** Cancel the auction cleanly without changing the tournament's existing teams. */
 export async function adminCancelAuction(auctionId: string): Promise<void> {
+  const target = groupRefs().target;
   await tracked(
     (async () => {
-      await deleteDoc(auctionRef(auctionId));
-      await cleanupAuctionSealedBids(auctionId);
+      await deleteDoc(auctionRef(auctionId, target));
+      await cleanupAuctionSealedBids(auctionId, target);
     })(),
   );
 }
@@ -411,9 +428,10 @@ export async function adminFinalizeAuction(
   auctionId: string,
   leftoverAssignments: Record<PlayerId, LeftoverSpot>,
 ): Promise<void> {
+  const refs = groupRefs();
   await tracked(
     runTransaction(db, async (tx) => {
-      const aRef = auctionRef(auctionId);
+      const aRef = doc(refs.auctions, auctionId);
       const aSnap = await tx.get(aRef);
       if (!aSnap.exists()) throw new Error('Auction not found.');
       const fresh = toAuction(aSnap.id, aSnap.data());
@@ -421,7 +439,7 @@ export async function adminFinalizeAuction(
       if (fresh.currentLot && (fresh.currentLot.phase === 'bidding' || fresh.currentLot.phase === 'revealed')) {
         throw new Error('Finish the active player before finalizing teams.');
       }
-      const tRef = doc(tournamentsCol, fresh.tournamentId);
+      const tRef = doc(refs.tournaments, fresh.tournamentId);
       const tSnap = await tx.get(tRef);
       if (!tSnap.exists()) throw new Error('Tournament not found.');
       if (tSnap.data().status === 'completed') throw new Error('Cannot overwrite teams on a completed tournament.');

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Download, FileText, Link2, Share2 } from 'lucide-react';
-import { useData } from '../../lib/data/context';
+import { useData, useGroup } from '../../lib/data/context';
 import { useSessionReport } from '../../lib/data/useSessionReport';
 import { sessionRallyGames } from '../../lib/engine/games';
 import { rallySummary } from '../../lib/engine/rally';
@@ -14,6 +14,7 @@ import { Menu } from '../ui/Menu';
 /** Share, as on a tournament: the link (opens the session in the app), the report as a PDF, or a download. */
 export function SessionShareMenu({ session }: { session: Session }) {
   const { nameOf } = useData();
+  const { fullUrl } = useGroup();
   const report = useSessionReport(session);
   const rally = useMemo(() => rallySummary(sessionRallyGames(session)), [session]);
   const [busy, setBusy] = useState(false);
@@ -22,7 +23,7 @@ export function SessionShareMenu({ session }: { session: Session }) {
   const message: ShareMessage = {
     title: session.title,
     text: `${session.title}: ${live ? 'live scores and the report so far' : 'results and the full report'}`,
-    url: `${window.location.origin}/sessions/${session.id}`,
+    url: fullUrl(`/sessions/${session.id}`),
   };
 
   const exportPdf = async (mode: 'share' | 'download') => {

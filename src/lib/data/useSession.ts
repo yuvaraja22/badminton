@@ -1,29 +1,33 @@
 import { useEffect, useState } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { db } from '../firebase';
 import type { Session } from '../types';
+import { useGroup } from './context';
 import { toSession } from './convert';
+import { groupRefs } from './groupScope';
 
 interface SessionState {
-  id: string | undefined;
+  key: string | undefined;
   session: Session | null;
   error: string | null;
 }
 
 /** Live view of one session document; every device sees edits as they happen. */
 export function useSession(id: string | undefined) {
-  const [state, setState] = useState<SessionState>({ id: undefined, session: null, error: null });
+  const { group } = useGroup();
+  const key = id ? `${group.slug}:${id}` : undefined;
+  const [state, setState] = useState<SessionState>({ key: undefined, session: null, error: null });
 
   useEffect(() => {
-    if (!id) return;
+    if (!id || !key) return;
+    const refs = groupRefs({ slug: group.slug, storage: group.storage });
     return onSnapshot(
-      doc(db, 'sessions', id),
-      (snap) => setState({ id, session: snap.exists() ? toSession(snap.id, snap.data()) : null, error: null }),
-      (e) => setState({ id, session: null, error: e.message }),
+      doc(refs.sessions, id),
+      (snap) => setState({ key, session: snap.exists() ? toSession(snap.id, snap.data()) : null, error: null }),
+      (e) => setState({ key, session: null, error: e.message }),
     );
-  }, [id]);
+  }, [id, key, group.slug, group.storage]);
 
-  const current = state.id === id;
+  const current = state.key === key;
   return {
     session: current ? state.session : null,
     loading: !current,

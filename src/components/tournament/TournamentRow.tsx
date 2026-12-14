@@ -1,5 +1,6 @@
 import { Link } from 'react-router';
 import { ChevronRight, Swords } from 'lucide-react';
+import { useGroup } from '../../lib/data/context';
 import { teamScore } from '../../lib/engine/tournament';
 import { teamName } from '../../lib/teamColors';
 import type { Tournament } from '../../lib/types';
@@ -8,10 +9,11 @@ import { TeamDot, TournamentStatusBadge } from './TeamBits';
 
 /** A tournament in the Play list: name, status, and the teams with matches won once play starts. */
 export function TournamentRow({ t }: { t: Tournament }) {
+  const { href } = useGroup();
   const score = teamScore(t);
   const count = Object.keys(t.matches).length;
   return (
-    <Link to={`/tournaments/${t.id}`} className="flex items-center gap-3.5 px-4 py-3.5 hover:bg-surface-2">
+    <Link to={href(`/tournaments/${t.id}`)} className="flex items-center gap-3.5 px-4 py-3.5 hover:bg-surface-2">
       <DateStub date={t.date} tone={t.status === 'completed' ? 'paper' : 'chip'} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">

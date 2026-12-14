@@ -1,29 +1,33 @@
 import { useEffect, useState } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { db } from '../firebase';
 import type { PlannedSession } from '../types';
+import { useGroup } from './context';
 import { toPlanned } from './convert';
+import { groupRefs } from './groupScope';
 
 interface PlanState {
-  id: string | undefined;
+  key: string | undefined;
   plan: PlannedSession | null;
   error: string | null;
 }
 
 /** Live view of one planned session or tournament, whatever became of it (an invite link outlives the plan). */
 export function usePlannedEvent(id: string | undefined) {
-  const [state, setState] = useState<PlanState>({ id: undefined, plan: null, error: null });
+  const { group } = useGroup();
+  const key = id ? `${group.slug}:${id}` : undefined;
+  const [state, setState] = useState<PlanState>({ key: undefined, plan: null, error: null });
 
   useEffect(() => {
-    if (!id) return;
+    if (!id || !key) return;
+    const refs = groupRefs({ slug: group.slug, storage: group.storage });
     return onSnapshot(
-      doc(db, 'events', id),
-      (snap) => setState({ id, plan: snap.exists() ? toPlanned(snap.id, snap.data()) : null, error: null }),
-      (e) => setState({ id, plan: null, error: e.message }),
+      doc(refs.events, id),
+      (snap) => setState({ key, plan: snap.exists() ? toPlanned(snap.id, snap.data()) : null, error: null }),
+      (e) => setState({ key, plan: null, error: e.message }),
     );
-  }, [id]);
+  }, [id, key, group.slug, group.storage]);
 
-  const current = state.id === id;
+  const current = state.key === key;
   return {
     plan: current ? state.plan : null,
     loading: !current,

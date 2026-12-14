@@ -1,98 +1,73 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import {
-  GoogleAuthProvider,
-  onAuthStateChanged,
-  signInWithCredential,
-  signInWithPopup,
-  signInWithRedirect,
-  signOut as fbSignOut,
-  type User,
-} from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { auth, db, googleProvider, usingEmulators } from '../firebase';
-import { toast } from '../toast';
-import { AuthContext, type AuthValue } from './context';
-import { toClaim } from './convert';
 import type { LinkClaim } from '../types';
+import { AuthContext, useGroup, useUserAuth, type AuthValue } from './context';
+import { toClaim } from './convert';
+import { groupRefs } from './groupScope';
 
+/** Group-scoped permissions: combines app-wide user + super-admin with this group's admins, links, and claims. */
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [authLoading, setAuthLoading] = useState(true);
-  const [adminFor, setAdminFor] = useState<{ email: string; isAdmin: boolean } | null>(null);
-  const [linkFor, setLinkFor] = useState<{ email: string; playerId: string | null } | null>(null);
-  const [claimFor, setClaimFor] = useState<{ email: string; claim: LinkClaim | null } | null>(null);
+  const { user, isSuperAdmin, loading: userLoading, signIn, signOut } = useUserAuth();
+  const { group } = useGroup();
+  const [adminFor, setAdminFor] = useState<{ key: string; isAdmin: boolean } | null>(null);
+  const [linkFor, setLinkFor] = useState<{ key: string; playerId: string | null } | null>(null);
+  const [claimFor, setClaimFor] = useState<{ key: string; claim: LinkClaim | null } | null>(null);
 
-  useEffect(
-    () =>
-      onAuthStateChanged(auth, (u) => {
-        setUser(u);
-        setAuthLoading(false);
-      }),
-    [],
-  );
-
-  // Admin = an admins/{email} document exists. Listening means a newly added co-admin
-  // gets edit rights without signing in again.
   const email = user?.email?.toLowerCase() ?? null;
-  useEffect(() => {
-    if (!email) return;
-    return onSnapshot(
-      doc(db, 'admins', email),
-      (snap) => setAdminFor({ email, isAdmin: snap.exists() }),
-      () => setAdminFor({ email, isAdmin: false }),
-    );
-  }, [email]);
+  const key = email ? `${group.slug}:${email}` : null;
 
-  // Player = a links/{email} document points this Google account at a player profile.
+  // Admin = an admins/{email} document exists in this group. Listening means a newly added co-admin
+  // gets edit rights without signing in again.
   useEffect(() => {
-    if (!email) return;
+    if (!email || !key) return;
+    const refs = groupRefs({ slug: group.slug, storage: group.storage });
     return onSnapshot(
-      doc(db, 'links', email),
-      (snap) => setLinkFor({ email, playerId: snap.exists() ? String(snap.data().playerId ?? '') || null : null }),
-      () => setLinkFor({ email, playerId: null }),
+      doc(refs.admins, email),
+      (snap) => setAdminFor({ key, isAdmin: snap.exists() }),
+      () => setAdminFor({ key, isAdmin: false }),
     );
-  }, [email]);
+  }, [email, key, group.slug, group.storage]);
 
-  // A "This is me" request waiting for an admin (only while there's no link yet).
-  const linked = Boolean(email && linkFor?.email === email && linkFor.playerId);
+  // Player = a links/{email} document in this group points this Google account at a player profile.
   useEffect(() => {
-    if (!email || linked) return;
+    if (!email || !key) return;
+    const refs = groupRefs({ slug: group.slug, storage: group.storage });
     return onSnapshot(
-      doc(db, 'claims', email),
-      (snap) => setClaimFor({ email, claim: snap.exists() ? toClaim(email, snap.data()) : null }),
-      () => setClaimFor({ email, claim: null }),
+      doc(refs.links, email),
+      (snap) => setLinkFor({ key, playerId: snap.exists() ? String(snap.data().playerId ?? '') || null : null }),
+      () => setLinkFor({ key, playerId: null }),
     );
-  }, [email, linked]);
+  }, [email, key, group.slug, group.storage]);
+
+  // A "This is me" request waiting for a group admin (only while there's no link yet).
+  const linked = Boolean(key && linkFor?.key === key && linkFor.playerId);
+  useEffect(() => {
+    if (!email || !key || linked) return;
+    const refs = groupRefs({ slug: group.slug, storage: group.storage });
+    return onSnapshot(
+      doc(refs.claims, email),
+      (snap) => setClaimFor({ key, claim: snap.exists() ? toClaim(email, snap.data()) : null }),
+      () => setClaimFor({ key, claim: null }),
+    );
+  }, [email, key, linked, group.slug, group.storage]);
 
   const value = useMemo<AuthValue>(() => {
-    const adminKnown = !email || adminFor?.email === email;
+    const adminKnown = !key || adminFor?.key === key;
+    const isGroupAdmin = Boolean(key && adminFor?.key === key && adminFor.isAdmin);
+    const canManage = isSuperAdmin || isGroupAdmin;
     return {
       user,
-      isAdmin: Boolean(email && adminFor?.email === email && adminFor.isAdmin),
-      playerId: email && linkFor?.email === email ? linkFor.playerId : null,
-      claim: email && !linked && claimFor?.email === email ? claimFor.claim : null,
-      loading: authLoading || !adminKnown,
-      signIn: async (emulatorEmail?: string) => {
-        if (usingEmulators && emulatorEmail) {
-          // Local testing only: the Auth emulator accepts an unsigned Google identity.
-          const identity = { sub: `emu-${emulatorEmail}`, email: emulatorEmail, email_verified: true, name: emulatorEmail.split('@')[0] };
-          await signInWithCredential(auth, GoogleAuthProvider.credential(JSON.stringify(identity)));
-          return;
-        }
-        try {
-          await signInWithPopup(auth, googleProvider);
-        } catch (e) {
-          const code = (e as { code?: string }).code;
-          if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
-            await signInWithRedirect(auth, googleProvider);
-          } else if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
-            toast(`Sign-in failed: ${(e as Error).message}`, 'error');
-          }
-        }
-      },
-      signOut: () => fbSignOut(auth),
+      isAdmin: !group.archived && canManage,
+      isGroupAdmin,
+      isSuperAdmin,
+      canManage,
+      playerId: key && linkFor?.key === key ? linkFor.playerId : null,
+      claim: key && !linked && claimFor?.key === key ? claimFor.claim : null,
+      loading: userLoading || !adminKnown,
+      signIn,
+      signOut,
     };
-  }, [user, email, adminFor, linkFor, claimFor, linked, authLoading]);
+  }, [user, key, adminFor, linkFor, claimFor, linked, userLoading, isSuperAdmin, group.archived, signIn, signOut]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

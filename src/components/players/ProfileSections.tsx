@@ -2,7 +2,7 @@ import clsx from 'clsx';
 import { useMemo, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { Award, CalendarCheck, Crown, Flame, Medal, Star, Trophy, Zap } from 'lucide-react';
-import { useData } from '../../lib/data/context';
+import { useData, useGroup } from '../../lib/data/context';
 import { entryPath, type PlayerSessionLine } from '../../lib/engine/alltime';
 import { achievements, mvpMap, type Milestone, type MilestoneKind } from '../../lib/engine/milestones';
 import { awards } from '../../lib/engine/seasons';
@@ -66,6 +66,7 @@ export function PartnerCards({ partners, opponents, you }: { partners: RelationL
 
 /** Sessions and tournaments the player was in, newest first: result, rank and MVPs. */
 export function SessionsList({ sessions, title, limit }: { sessions: PlayerSessionLine[]; title?: string; limit?: number }) {
+  const { href } = useGroup();
   if (!sessions.length) return null;
   const shown = limit ? sessions.slice(0, limit) : sessions;
   return (
@@ -74,7 +75,7 @@ export function SessionsList({ sessions, title, limit }: { sessions: PlayerSessi
       <ul className="tabular divide-y divide-line pt-2 text-sm">
         {shown.map((s) => (
           <li key={s.id}>
-            <Link to={entryPath(s.id, s.kind)} className="flex items-center gap-3 px-4 py-2.5 hover:bg-surface-2">
+            <Link to={href(entryPath(s.id, s.kind))} className="flex items-center gap-3 px-4 py-2.5 hover:bg-surface-2">
               <span className="w-24 shrink-0 text-muted">{shortDate(s.date)}</span>
               <span className="min-w-0 flex-1 truncate">{s.title}</span>
               {s.kind === 'tournament' && <Badge tone="info">Tournament</Badge>}

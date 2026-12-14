@@ -1,6 +1,6 @@
 import { Link, useNavigate, useParams } from 'react-router';
 import { ChevronLeft, ChevronRight, Play, RotateCcw } from 'lucide-react';
-import { useAuth, useData } from '../lib/data/context';
+import { useAuth, useData, useGroup } from '../lib/data/context';
 import { claimSessionScorer, saveMatch, scoreSessionMatch, setSessionFirstServe, startMatch } from '../lib/data/mutations';
 import { useQueuePlan } from '../lib/data/usePlan';
 import { useScorer } from '../lib/data/useScorer';
@@ -18,8 +18,6 @@ import { Avatar } from '../components/ui/Avatar';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { Empty, Notice, Spinner } from '../components/ui/Card';
-
-const matchPath = (s: Pick<Session, 'id'>, m: Pick<Match, 'id'>) => `/sessions/${s.id}/matches/${m.id}`;
 
 /** One side of the final score: Team 1 / Team 2, the players (linked) and the score. */
 function SideBlock({ m, team, won }: { m: Match; team: TeamKey; won: boolean }) {
@@ -53,6 +51,7 @@ function SideBlock({ m, team, won }: { m: Match; team: TeamKey; won: boolean }) 
 /** A finished (or stopped) session match: the score, how it went point by point, and the matches either side. */
 function SessionMatchSummary({ session, m }: { session: Session; m: Match }) {
   const { isAdmin } = useAuth();
+  const { href } = useGroup();
   const me = useScorer();
   const navigate = useNavigate();
   const plan = useQueuePlan(session, 1, { checkpoint: false });
@@ -68,10 +67,11 @@ function SessionMatchSummary({ session, m }: { session: Session; m: Match }) {
   const lo = Math.min(m.scoreA ?? 0, m.scoreB ?? 0);
   const minutes = m.createdAt && m.completedAt ? Math.round((m.completedAt - m.createdAt) / 60_000) : null;
   const live = session.status === 'live';
+  const matchPath = (target: Pick<Match, 'id'>) => href(`/sessions/${session.id}/matches/${target.id}`);
 
   return (
     <div className="space-y-4">
-      <Link to={`/sessions/${session.id}?tab=${live ? 'court' : 'matches'}`} className="inline-flex items-center gap-1 rounded-full py-1 pr-3 text-sm font-semibold text-muted hover:text-ink">
+      <Link to={href(`/sessions/${session.id}?tab=${live ? 'court' : 'matches'}`)} className="inline-flex items-center gap-1 rounded-full py-1 pr-3 text-sm font-semibold text-muted hover:text-ink">
         <ChevronLeft size={16} /> {session.title}
       </Link>
       <div className="flex items-end justify-between gap-3">
@@ -110,7 +110,7 @@ function SessionMatchSummary({ session, m }: { session: Session; m: Match }) {
               className="flex-1"
               onClick={() => {
                 const id = startMatch(session, { teamA: upNext.teamA, teamB: upNext.teamB }, me);
-                navigate(`/sessions/${session.id}/matches/${id}`);
+                navigate(href(`/sessions/${session.id}/matches/${id}`));
               }}
             >
               <Play size={16} /> Start {matchCode(upNext.number)} and score it
@@ -124,12 +124,12 @@ function SessionMatchSummary({ session, m }: { session: Session; m: Match }) {
 
       <nav className="flex gap-2" aria-label="Other matches">
         {prev && (
-          <Link to={matchPath(session, prev)} className="flex flex-1 items-center gap-1 rounded-full border border-line px-4 py-2.5 text-sm font-semibold hover:bg-surface-2">
+          <Link to={matchPath(prev)} className="flex flex-1 items-center gap-1 rounded-full border border-line px-4 py-2.5 text-sm font-semibold hover:bg-surface-2">
             <ChevronLeft size={16} /> {matchCode(prev.number)}
           </Link>
         )}
         {next && (
-          <Link to={matchPath(session, next)} className="flex flex-1 items-center justify-end gap-1 rounded-full border border-line px-4 py-2.5 text-sm font-semibold hover:bg-surface-2">
+          <Link to={matchPath(next)} className="flex flex-1 items-center justify-end gap-1 rounded-full border border-line px-4 py-2.5 text-sm font-semibold hover:bg-surface-2">
             {matchCode(next.number)} <ChevronRight size={16} />
           </Link>
         )}
@@ -141,6 +141,7 @@ function SessionMatchSummary({ session, m }: { session: Session; m: Match }) {
 /** A session match's own page: the full-screen live scorer while it's on court, its summary afterwards. */
 export default function SessionMatchPage() {
   const { id, matchId } = useParams();
+  const { href } = useGroup();
   const { session, loading, error } = useSession(id);
   const me = useScorer();
 
@@ -151,7 +152,7 @@ export default function SessionMatchPage() {
     return (
       <Empty title="Match not found">
         It may have been deleted.{' '}
-        <Link to={session ? `/sessions/${session.id}` : '/sessions'} className="font-semibold underline">
+        <Link to={href(session ? `/sessions/${session.id}` : '/sessions')} className="font-semibold underline">
           Back
         </Link>
       </Empty>
@@ -174,7 +175,7 @@ export default function SessionMatchPage() {
         </>
       }
       subtitle={session.title}
-      backTo={`/sessions/${session.id}`}
+      backTo={href(`/sessions/${session.id}`)}
       backLabel="Back to the session"
       sides={{ a: { ...SESSION_SIDES.a, players: m.teamA }, b: { ...SESSION_SIDES.b, players: m.teamB } }}
       status="live"

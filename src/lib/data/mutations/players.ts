@@ -1,10 +1,11 @@
 import { doc, getDocs, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../../firebase';
 import type { OwnProfileFields, Player, PlayerId } from '../../types';
-import { linksCol, playersCol, run, tracked } from './core';
+import { groupRefs, run, tracked } from './core';
 
 export function createPlayer(input: { name: string; level: number; guest?: boolean } & Partial<OwnProfileFields>): PlayerId {
-  const ref = doc(playersCol);
+  const { players } = groupRefs();
+  const ref = doc(players);
   run(
     setDoc(ref, {
       name: input.name.trim(),
@@ -24,19 +25,22 @@ export function createPlayer(input: { name: string; level: number; guest?: boole
 }
 
 export function updatePlayer(id: PlayerId, patch: Partial<Omit<Player, 'id'>>) {
-  run(updateDoc(doc(playersCol, id), patch), 'Saving player');
+  const { players } = groupRefs();
+  run(updateDoc(doc(players, id), patch), 'Saving player');
 }
 
 /** A linked player editing their own profile (the rules only allow these fields). */
 export function updateOwnProfile(id: PlayerId, patch: Partial<OwnProfileFields>) {
-  run(updateDoc(doc(playersCol, id), patch), 'Saving your profile');
+  const { players } = groupRefs();
+  run(updateDoc(doc(players, id), patch), 'Saving your profile');
 }
 
 // ---------------------------------------------------------------- player accounts
 
 /** Admin view of which Google account is linked to which player: playerId → email. */
 export async function listPlayerLinks(): Promise<Record<PlayerId, string>> {
-  const snap = await getDocs(linksCol);
+  const { links } = groupRefs();
+  const snap = await getDocs(links);
   const out: Record<PlayerId, string> = {};
   for (const d of snap.docs) {
     const pid = d.data().playerId;
@@ -47,8 +51,9 @@ export async function listPlayerLinks(): Promise<Record<PlayerId, string>> {
 
 /** Link (or unlink, with email = null) a player's profile to a Google account. */
 export async function setPlayerLink(playerId: PlayerId, email: string | null, previous: string | null) {
+  const { links } = groupRefs();
   const batch = writeBatch(db);
-  if (previous) batch.delete(doc(linksCol, previous));
-  if (email) batch.set(doc(linksCol, email.trim().toLowerCase()), { playerId, addedAt: Date.now() });
+  if (previous) batch.delete(doc(links, previous));
+  if (email) batch.set(doc(links, email.trim().toLowerCase()), { playerId, addedAt: Date.now() });
   await tracked(batch.commit());
 }

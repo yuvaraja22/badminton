@@ -13,9 +13,24 @@ describe('reading a backup file', () => {
       }),
     );
     expect(b.exportedAt).toBe('2026-10-25T10:00:00.000Z');
+    expect(b.group).toBeUndefined();
     expect(Object.keys(b.docs.players)).toEqual(['p1']);
     expect(Object.keys(b.docs.sessions)).toEqual(['s1']);
     expect(b.docs.tournaments).toEqual({});
+  });
+
+  it('reads optional group metadata from multi-group backups', () => {
+    const b = parseBackup(
+      JSON.stringify({
+        app: 'badminton-stats',
+        version: 2,
+        exportedAt: '2026-12-09T10:00:00.000Z',
+        group: { slug: 'chennai', name: 'Chennai' },
+        collections: { players: { c1: { name: 'Karthik', level: 4 } } },
+      }),
+    );
+    expect(b.group).toEqual({ slug: 'chennai', name: 'Chennai' });
+    expect(Object.keys(b.docs.players)).toEqual(['c1']);
   });
 
   it('rebuilds whole sessions from an older backup (players, stats summary, tournaments)', () => {

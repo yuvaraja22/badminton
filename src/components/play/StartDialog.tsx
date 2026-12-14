@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { CalendarDays, ChevronRight, Swords } from 'lucide-react';
+import { useGroup } from '../../lib/data/context';
 import { createTournament } from '../../lib/data/mutations';
 import { DEFAULT_TOURNAMENT_NAME } from '../../lib/engine/tournament';
 import { nextWeekendISO } from '../../lib/format';
@@ -58,6 +59,7 @@ function Choice({ icon, title, text, onClick }: { icon: ReactNode; title: string
 
 /** Start something now: a session (the app plans fair matches) or a team tournament (your own schedule). */
 export function StartDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { href } = useGroup();
   const navigate = useNavigate();
   const [step, setStep] = useState<'choose' | 'tournament'>('choose');
   const close = () => {
@@ -74,7 +76,7 @@ export function StartDialog({ open, onClose }: { open: boolean; onClose: () => v
             text="Pick who's here; the app plans fair matches."
             onClick={() => {
               close();
-              navigate('/sessions/new');
+              navigate(href('/sessions/new'));
             }}
           />
           <Choice icon={<Swords size={20} />} title="Tournament" text="Two teams, your own schedule, live scoring." onClick={() => setStep('tournament')} />
@@ -84,7 +86,7 @@ export function StartDialog({ open, onClose }: { open: boolean; onClose: () => v
         <NewTournamentForm
           onCreated={(id) => {
             close();
-            navigate(`/tournaments/${id}?tab=teams`);
+            navigate(href(`/tournaments/${id}?tab=teams`));
           }}
         />
       )}

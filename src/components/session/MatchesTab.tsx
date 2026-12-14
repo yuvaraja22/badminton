@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { MoreVertical, Pencil, Plus, Tv } from 'lucide-react';
 import { cn } from '../../lib/cn';
-import { useData } from '../../lib/data/context';
+import { useData, useGroup } from '../../lib/data/context';
 import { lastEditOf } from '../../lib/edits';
 import { rallyGameOfMatch, sortedMatches, winnerSide } from '../../lib/engine/games';
 import { matchFlow } from '../../lib/engine/rally';
@@ -29,11 +29,12 @@ const startedAt = (m: Match) => (m.createdAt && m.createdAt > 1e12 ? new Date(m.
  */
 export function MatchesTab({ session, isAdmin }: { session: Session; isAdmin: boolean }) {
   const { nameOf } = useData();
+  const { href } = useGroup();
   const navigate = useNavigate();
   const matches = sortedMatches(session);
   const [editing, setEditing] = useState<Match | 'new' | null>(null);
   const live = session.status === 'live';
-  const pathOf = (m: Pick<Match, 'id'>) => `/sessions/${session.id}/matches/${m.id}`;
+  const pathOf = (m: Pick<Match, 'id'>) => href(`/sessions/${session.id}/matches/${m.id}`);
   const byNumber = new Map(matches.map((m) => [m.number, m]));
   const hrefOf = (n: number) => {
     const m = byNumber.get(n);

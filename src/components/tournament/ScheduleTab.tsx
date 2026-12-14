@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { AlertTriangle, ArrowDown, ArrowLeftRight, ArrowUp, Clock, Hash, LayoutGrid, MoreVertical, Pencil, Play, Plus, RotateCcw, Trash2, Tv, WandSparkles } from 'lucide-react';
 import { cn } from '../../lib/cn';
-import { useData } from '../../lib/data/context';
+import { useData, useGroup } from '../../lib/data/context';
 import {
   addTournamentMatch,
   deleteTournamentMatch,
@@ -453,6 +453,7 @@ type DialogState =
 export function ScheduleTab({ t, isAdmin, onEditCourts }: { t: Tournament; isAdmin: boolean; onEditCourts?: () => void }) {
   const navigate = useNavigate();
   const { nameOf } = useData();
+  const { href } = useGroup();
   const scorer = useScorer();
   const [dialog, setDialog] = useState<DialogState>(null);
   const [courtFilter, setCourtFilter] = useState<'all' | number>('all');
@@ -466,7 +467,7 @@ export function ScheduleTab({ t, isAdmin, onEditCourts }: { t: Tournament; isAdm
   const noTeams = !t.teams.a.players.length || !t.teams.b.players.length;
   // A finished tournament's schedule is final: no more matches or times to set (reopen it to add some).
   const editable = isAdmin && t.status !== 'completed';
-  const hrefOf = (m: TournamentMatch) => `/tournaments/${t.id}/matches/${m.id}`;
+  const hrefOf = (m: TournamentMatch) => href(`/tournaments/${t.id}/matches/${m.id}`);
   const close = () => setDialog(null);
 
   const filterCourts = multi ? [...new Set([...courtNumbers(t), ...list.map((m) => m.court)])].sort((a, b) => a - b) : [];
@@ -658,7 +659,7 @@ export function ScheduleTab({ t, isAdmin, onEditCourts }: { t: Tournament; isAdm
 
       {isAdmin && list.length > 0 && <PlayerCounts t={t} />}
 
-      <EditHistory edits={t.edits} hrefOf={(n) => matchPath(t, n)} />
+      <EditHistory edits={t.edits} hrefOf={(n) => { const p = matchPath(t, n); return p ? href(p) : null; }} />
 
       <Dialog open={dialog?.kind === 'create'} onClose={close} title="Create matches">
         {dialog?.kind === 'create' && <CreateMatchesForm key={t.id} t={t} onDone={close} />}

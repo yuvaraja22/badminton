@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { PenLine } from 'lucide-react';
-import { useData } from '../../lib/data/context';
+import { useData, useGroup } from '../../lib/data/context';
 import { updateTakeaways } from '../../lib/data/mutations';
 import { useSessionReport } from '../../lib/data/useSessionReport';
 import { sessionRallyGames, sortedMatches } from '../../lib/engine/games';
@@ -58,13 +58,14 @@ function TakeawaysForm({ session, auto, onDone }: { session: Session; auto: stri
  */
 export function ReportTab({ session, isAdmin }: { session: Session; isAdmin: boolean }) {
   const { nameOf } = useData();
+  const { href } = useGroup();
   const report = useSessionReport(session);
   // Matches scored live point by point (if any): highlights, and each one's score flow in the log.
   const rally = useMemo(() => rallySummary(sessionRallyGames(session)), [session]);
   const byNumber = new Map(sortedMatches(session).map((m) => [m.number, m]));
   const hrefOf = (n: number) => {
     const m = byNumber.get(n);
-    return m ? `/sessions/${session.id}/matches/${m.id}` : null;
+    return m ? href(`/sessions/${session.id}/matches/${m.id}`) : null;
   };
   const flowOf = (n: number) => {
     const f = rally.flows.find((x) => x.match.order === n);

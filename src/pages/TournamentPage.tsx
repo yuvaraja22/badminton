@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ChevronLeft, ChevronRight, CircleStop, Download, FileText, Gavel, Link2, MoreVertical, Pencil, RotateCcw, Share2, Trash2 } from 'lucide-react';
-import { useAuth, useData } from '../lib/data/context';
+import { useAuth, useData, useGroup } from '../lib/data/context';
 import { deleteTournament, updateTournament, updateTournamentDetails } from '../lib/data/mutations';
 import { useAuction } from '../lib/data/useAuction';
 import { courtLabel, isMultiCourt, liveMatches, resultLine, teamScore } from '../lib/engine/tournament';
@@ -110,6 +110,7 @@ export default function TournamentPage() {
   const { id } = useParams();
   const { tournaments, nameOf } = useData();
   const { isAdmin, playerId } = useAuth();
+  const { href, fullUrl } = useGroup();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [dialog, setDialog] = useState<'details' | 'finish' | 'delete' | null>(null);
@@ -122,7 +123,7 @@ export default function TournamentPage() {
     return (
       <Empty title="Tournament not found">
         It may have been deleted.{' '}
-        <Link to="/sessions" className="font-semibold underline">
+        <Link to={href('/sessions')} className="font-semibold underline">
           Back to Play
         </Link>
       </Empty>
@@ -146,7 +147,7 @@ export default function TournamentPage() {
   const score = teamScore(t);
 
   // Goes with the link and with the PDF.
-  const message: ShareMessage = { title: t.name, text: `${t.name}: schedule, live scores and results`, url: `${window.location.origin}/tournaments/${t.id}` };
+  const message: ShareMessage = { title: t.name, text: `${t.name}: schedule, live scores and results`, url: fullUrl(`/tournaments/${t.id}`) };
 
   const exportPdf = async (mode: 'share' | 'download') => {
     setBusy(mode);
@@ -162,7 +163,7 @@ export default function TournamentPage() {
 
   return (
     <div>
-      <Link to="/sessions" className="mb-2 inline-flex items-center gap-1 rounded-full py-1 pr-3 text-sm font-semibold text-muted hover:text-ink">
+      <Link to={href('/sessions')} className="mb-2 inline-flex items-center gap-1 rounded-full py-1 pr-3 text-sm font-semibold text-muted hover:text-ink">
         <ChevronLeft size={16} /> Play
       </Link>
       <div className="mb-4 flex items-start justify-between gap-3">
@@ -212,7 +213,7 @@ export default function TournamentPage() {
       <TeamScoreBar t={t} className="mb-3" />
 
       {activeAuction && (
-        <Link to={`/tournaments/${t.id}/auction`} className="mb-3 block">
+        <Link to={href(`/tournaments/${t.id}/auction`)} className="mb-3 block">
           <Card className="flex items-center gap-3 border-accent/40 px-4 py-3 transition hover:-translate-y-0.5">
             <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-accent px-2.5 py-1 text-xs font-bold tracking-wide text-accent-ink uppercase">
               <LiveDot /> {activeAuction.status === 'paused' ? 'Paused' : 'Auction'}
@@ -236,7 +237,7 @@ export default function TournamentPage() {
       {liveList.length > 0 && (
         <div className="mb-3 space-y-2">
           {liveList.map((live) => (
-            <Link key={live.id} to={`/tournaments/${t.id}/matches/${live.id}`} className="block">
+            <Link key={live.id} to={href(`/tournaments/${t.id}/matches/${live.id}`)} className="block">
               <Card className="flex items-center gap-3 border-accent/40 px-4 py-3 transition hover:-translate-y-0.5">
                 <div className="flex shrink-0 flex-col items-start gap-1">
                   <span className="font-score flex items-center gap-1.5 rounded-full bg-accent px-2.5 py-1 text-base leading-none font-black tracking-wide text-accent-ink">
@@ -312,7 +313,7 @@ export default function TournamentPage() {
               variant="danger"
               onClick={() => {
                 deleteTournament(t);
-                navigate('/sessions');
+                navigate(href('/sessions'));
                 toast('Tournament deleted. Admins can restore it from the Admin page for 30 days.');
               }}
             >

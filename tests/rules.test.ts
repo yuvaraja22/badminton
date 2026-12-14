@@ -458,4 +458,176 @@ describe('firestore.rules', () => {
     await assertSucceeds(updateDoc(doc(adm, 'auctions/sealed1'), { status: 'finalized', currentLot: null, updatedAt: 16 }));
     await assertSucceeds(getDocs(collection(adm, 'auctions/sealed1/sealedBids')));
   });
+
+  it('enforces unlisted groups, super-admin creation, cross-group isolation, archived read-only, and subcollection auctions', async () => {
+    const owner = () => env.authenticatedContext('owner', { email: 'owner@example.com', email_verified: true }).firestore();
+    const chennaiAdmin = () => env.authenticatedContext('cadmin', { email: 'chennai-admin@example.com', email_verified: true }).firestore();
+    const chennaiCapA = () => env.authenticatedContext('ccapa', { email: 'karthik@example.com', email_verified: true }).firestore();
+    const chennaiCapB = () => env.authenticatedContext('ccapb', { email: 'priya@example.com', email_verified: true }).firestore();
+
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'superAdmins/owner@example.com'), { addedAt: 1 });
+    });
+
+    // superAdmins list is private (each user can check own entry; only superAdmins can list or modify).
+    await assertFails(getDocs(collection(anon(), 'superAdmins')));
+    await assertFails(getDocs(collection(admin(), 'superAdmins')));
+    await assertSucceeds(getDoc(doc(admin(), 'superAdmins/admin@example.com')));
+    await assertSucceeds(getDocs(collection(owner(), 'superAdmins')));
+    await assertFails(setDoc(doc(admin(), 'superAdmins/admin@example.com'), { addedAt: 2 }));
+
+    // Non-superAdmins cannot create groups or list /groups.
+    const chennaiMeta = { name: 'Chennai', storage: 'subcollection', archived: false, createdAt: 100, createdBy: 'owner@example.com' };
+    await assertFails(setDoc(doc(admin(), 'groups/chennai'), chennaiMeta));
+    await assertFails(setDoc(doc(viewer(), 'groups/chennai'), chennaiMeta));
+    await assertFails(getDocs(collection(anon(), 'groups')));
+    await assertFails(getDocs(collection(admin(), 'groups')));
+
+    // Reserved/malformed slugs and wrong storage types are rejected even for super-admins.
+    await assertFails(setDoc(doc(owner(), 'groups/sessions'), chennaiMeta));
+    await assertFails(setDoc(doc(owner(), 'groups/groups'), chennaiMeta));
+    await assertFails(setDoc(doc(owner(), 'groups/Chennai'), chennaiMeta));
+    await assertFails(setDoc(doc(owner(), 'groups/chennai'), { ...chennaiMeta, storage: 'root' }));
+
+    // Super-admin bootstraps Chennai + config + history + initial admin in one atomic batch.
+    const oDb = owner();
+    const createBatch = writeBatch(oDb);
+    createBatch.set(doc(oDb, 'groups/chennai'), chennaiMeta);
+    createBatch.set(doc(oDb, 'groups/chennai/meta/config'), { groupName: 'Chennai', pointsToWin: 21 });
+    createBatch.set(doc(oDb, 'groups/chennai/meta/history'), { sessions: {} });
+    createBatch.set(doc(oDb, 'groups/chennai/admins/chennai-admin@example.com'), { addedAt: 100 });
+    await assertSucceeds(createBatch.commit());
+
+    // Unlisted group privacy: anyone with the slug can get /groups/chennai, but still cannot list /groups.
+    await assertSucceeds(getDoc(doc(anon(), 'groups/chennai')));
+    await assertFails(getDocs(collection(anon(), 'groups')));
+    await assertFails(getDocs(collection(chennaiAdmin(), 'groups')));
+    await assertSucceeds(getDocs(collection(oDb, 'groups')));
+
+    // Chennai admin can manage Chennai players, sessions, events, links, and admins — NOT Bangalore!
+    const cDb = chennaiAdmin();
+    await assertSucceeds(setDoc(doc(cDb, 'groups/chennai/players/cp1'), { name: 'Karthik', level: 4, active: true }));
+    await assertSucceeds(setDoc(doc(cDb, 'groups/chennai/players/cp2'), { name: 'Priya', level: 4, active: true }));
+    await assertSucceeds(setDoc(doc(cDb, 'groups/chennai/links/karthik@example.com'), { playerId: 'cp1', addedAt: 101 }));
+    await assertSucceeds(setDoc(doc(cDb, 'groups/chennai/links/priya@example.com'), { playerId: 'cp2', addedAt: 101 }));
+    await assertSucceeds(setDoc(doc(cDb, 'groups/chennai/events/ce1'), { date: '2026-12-20', status: 'planned', rsvps: {} }));
+
+    // Cross-group isolation: Chennai admin cannot write or read private Bangalore collections.
+    await assertFails(setDoc(doc(cDb, 'players/hacked'), { name: 'Hacked', level: 3, active: true }));
+    await assertFails(getDocs(collection(cDb, 'admins')));
+    await assertFails(getDocs(collection(cDb, 'trash')));
+    await assertFails(getDocs(collection(cDb, 'links')));
+
+    // Cross-group isolation: Bangalore admin cannot write or read private Chennai collections.
+    await assertFails(setDoc(doc(admin(), 'groups/chennai/players/hacked'), { name: 'Hacked', level: 3, active: true }));
+    await assertFails(getDocs(collection(admin(), 'groups/chennai/admins')));
+    await assertFails(getDocs(collection(admin(), 'groups/chennai/trash')));
+    await assertFails(getDocs(collection(admin(), 'groups/chennai/links')));
+
+    // Cross-group player link isolation: Vikram (linked in Bangalore) cannot edit Chennai player cp1 or RSVP there,
+    // while the same email linked in Chennai works independently!
+    await assertFails(updateDoc(doc(vikram(), 'groups/chennai/players/cp1'), { bio: 'wrong group' }));
+    await assertFails(updateDoc(doc(vikram(), 'groups/chennai/events/ce1'), { 'rsvps.p1': { status: 'in', at: Date.now() } }));
+    await assertSucceeds(updateDoc(doc(chennaiCapA(), 'groups/chennai/players/cp1'), { bio: 'Chennai smasher' }));
+    await assertSucceeds(updateDoc(doc(chennaiCapA(), 'groups/chennai/events/ce1'), { 'rsvps.cp1': { status: 'in', at: Date.now() } }));
+    // Same Google account (vikram@example.com) can claim a profile in Chennai independently of Bangalore!
+    await assertSucceeds(setDoc(doc(vikram(), 'groups/chennai/claims/vikram@example.com'), { playerId: 'cp2', name: 'Vikram', at: Date.now() }));
+    await assertSucceeds(deleteDoc(doc(cDb, 'groups/chennai/claims/vikram@example.com')));
+
+    // Subcollection sealed-bid auction in Chennai: captains bid, and even super-admin cannot peek before reveal!
+    const cLot = {
+      id: 'cr1_lot_1',
+      playerId: 'cp3',
+      basePrice: 50,
+      phase: 'bidding',
+      subRound: 1,
+      sealedKey: 'cr1_lot_1_s1',
+      currentBid: null,
+      highestBidder: null,
+      bids: [],
+      passed: { a: false, b: false },
+      minBid: 50,
+      sealedSubmitted: { a: false, b: false },
+      winner: null,
+      finalAmount: null,
+      settledBy: null,
+      tiedAt: null,
+    };
+    await assertSucceeds(
+      setDoc(doc(cDb, 'groups/chennai/auctions/ct1'), {
+        tournamentId: 'ct1',
+        runId: 'cr1',
+        status: 'live',
+        mode: 'sealed',
+        order: 'rating',
+        defaultBasePrice: 50,
+        minBasePrice: 50,
+        minIncrement: 10,
+        targetPicks: 2,
+        round: 1,
+        lotSeq: 1,
+        teams: {
+          a: { name: 'A', color: 'blue', captainId: 'cp1', startPurse: 300, purse: 300, picks: [] },
+          b: { name: 'B', color: 'orange', captainId: 'cp2', startPurse: 300, purse: 300, picks: [] },
+        },
+        basePrices: { cp3: 50, cp4: 50 },
+        queue: ['cp4'],
+        unsold: [],
+        sales: [],
+        commonPlayers: [],
+        revealedKeys: [],
+        currentLot: cLot,
+        createdAt: 1,
+        updatedAt: 1,
+      }),
+    );
+    const capADb = chennaiCapA();
+    const capABatch = writeBatch(capADb);
+    capABatch.set(doc(capADb, 'groups/chennai/auctions/ct1/sealedBids/cr1_lot_1_s1_a'), { lotId: 'cr1_lot_1', subRound: 1, team: 'a', amount: 120, at: 10 });
+    capABatch.update(doc(capADb, 'groups/chennai/auctions/ct1'), {
+      currentLot: { ...cLot, sealedSubmitted: { a: true, b: false } },
+      updatedAt: 10,
+    });
+    await assertSucceeds(capABatch.commit());
+    // Neither Chennai admin, Captain B, nor super-admin can read unrevealed sealed bid or forge reveal!
+    await assertFails(getDoc(doc(cDb, 'groups/chennai/auctions/ct1/sealedBids/cr1_lot_1_s1_a')));
+    await assertFails(getDoc(doc(oDb, 'groups/chennai/auctions/ct1/sealedBids/cr1_lot_1_s1_a')));
+    await assertFails(getDoc(doc(chennaiCapB(), 'groups/chennai/auctions/ct1/sealedBids/cr1_lot_1_s1_a')));
+    await assertFails(updateDoc(doc(oDb, 'groups/chennai/auctions/ct1'), { revealedKeys: ['cr1_lot_1_s1'], updatedAt: 11 }));
+
+    // Super-admin support access works on active Chennai (e.g. adding a recovery admin).
+    await assertSucceeds(setDoc(doc(oDb, 'groups/chennai/admins/recovery@example.com'), { addedAt: 105 }));
+
+    // Archiving Chennai makes it strictly read-only for everyone while keeping reads + admin backup reads working.
+    await assertSucceeds(updateDoc(doc(oDb, 'groups/chennai'), { archived: true }));
+    await assertSucceeds(getDoc(doc(anon(), 'groups/chennai/players/cp1')));
+    await assertSucceeds(getDocs(collection(cDb, 'groups/chennai/admins'))); // backups still readable
+    await assertFails(setDoc(doc(cDb, 'groups/chennai/players/cp9'), { name: 'Blocked', level: 3, active: true }));
+    await assertFails(updateDoc(doc(chennaiCapA(), 'groups/chennai/players/cp1'), { bio: 'Blocked while archived' }));
+    await assertFails(updateDoc(doc(chennaiCapA(), 'groups/chennai/events/ce1'), { 'rsvps.cp1': { status: 'out', at: Date.now() } }));
+    await assertFails(setDoc(doc(oDb, 'groups/chennai/players/cp9'), { name: 'Blocked even for owner', level: 3, active: true }));
+
+    // Unarchiving restores writes.
+    await assertSucceeds(updateDoc(doc(oDb, 'groups/chennai'), { archived: false }));
+    await assertSucceeds(setDoc(doc(cDb, 'groups/chennai/players/cp9'), { name: 'Back Online', level: 3, active: true }));
+
+    // Archiving Bangalore (root group) makes root collections read-only too, and Bangalore can never be deleted.
+    await assertSucceeds(setDoc(doc(oDb, 'groups/bangalore'), { name: 'Bangalore', storage: 'root', archived: true, createdAt: 1 }));
+    await assertFails(setDoc(doc(admin(), 'players/blocked-blr'), { name: 'Blocked', level: 3, active: true }));
+    await assertFails(updateDoc(doc(vikram(), 'players/p1'), { bio: 'Blocked' }));
+    await assertFails(deleteDoc(doc(oDb, 'groups/bangalore')));
+    await assertSucceeds(updateDoc(doc(oDb, 'groups/bangalore'), { archived: false }));
+    await assertSucceeds(setDoc(doc(admin(), 'players/unblocked-blr'), { name: 'Active Again', level: 3, active: true }));
+
+    // Super-admin can clean up & delete an empty subcollection group (even if archived).
+    const testBatch = writeBatch(oDb);
+    testBatch.set(doc(oDb, 'groups/test-club'), { name: 'Test Club', storage: 'subcollection', archived: false, createdAt: 200 });
+    testBatch.set(doc(oDb, 'groups/test-club/meta/config'), { groupName: 'Test Club', pointsToWin: 21 });
+    testBatch.set(doc(oDb, 'groups/test-club/admins/t@example.com'), { addedAt: 200 });
+    await assertSucceeds(testBatch.commit());
+    await assertSucceeds(updateDoc(doc(oDb, 'groups/test-club'), { archived: true }));
+    await assertSucceeds(deleteDoc(doc(oDb, 'groups/test-club/meta/config')));
+    await assertSucceeds(deleteDoc(doc(oDb, 'groups/test-club/admins/t@example.com')));
+    await assertSucceeds(deleteDoc(doc(oDb, 'groups/test-club')));
+  });
 });

@@ -7,7 +7,7 @@ import { scoresOf, typedLog } from '../../engine/scoring';
 import { matchChange, scoreText } from '../../edits';
 import type { Attendee, AttendeeStatus, EditEntry, Lineup, Match, PlayerId, ScorerInfo, ServeSide, Session } from '../../types';
 import { sessionData } from '../convert';
-import { editEntry, editor, historyRef, putHistory, run, sessionsCol, trashCol, under } from './core';
+import { editEntry, editor, groupRefs, putHistory, run, under } from './core';
 
 function lastNumber(session: Session): number {
   return sortedMatches(session).at(-1)?.number ?? 0;
@@ -26,7 +26,8 @@ export function createSession(input: {
   /** levelOverride: the admin changed this level for the session (balance by it, not the rating). */
   players: { id: PlayerId; level: number; levelOverride?: boolean }[];
 }): string {
-  const ref = doc(sessionsCol);
+  const { sessions } = groupRefs();
+  const ref = doc(sessions);
   const now = Date.now();
   const attendees: Record<PlayerId, Attendee> = {};
   input.players.forEach((p, i) => {
@@ -60,7 +61,8 @@ export function createSession(input: {
  * completed sessions rewrite their match map and keep meta/history in sync in the same batch.
  */
 function writeMatches(session: Session, changed: Match[], removed: string[] = [], extra: Record<string, unknown> = {}, edits: EditEntry[] = []) {
-  const ref = doc(sessionsCol, session.id);
+  const { sessions, historyRef } = groupRefs();
+  const ref = doc(sessions, session.id);
   const now = Date.now();
   const history = edits.length ? { edits: arrayUnion(...edits) } : {};
   if (session.status === 'completed') {
@@ -69,7 +71,7 @@ function writeMatches(session: Session, changed: Match[], removed: string[] = []
     for (const m of changed) matches[m.id] = m;
     const batch = writeBatch(db);
     batch.update(ref, { matches, ...extra, ...history, updatedAt: now });
-    putHistory(batch, { ...session, ...extra, matches });
+    putHistory(batch, { ...session, ...extra, matches }, historyRef);
     run(batch.commit(), 'Saving');
     return;
   }
@@ -141,11 +143,13 @@ export function deleteMatch(session: Session, matchId: string) {
 }
 
 export function setNextPick(session: Session, lineup: Lineup | null) {
-  run(updateDoc(doc(sessionsCol, session.id), { nextPick: lineup, shuffle: 0, updatedAt: Date.now() }), 'Saving lineup');
+  const { sessions } = groupRefs();
+  run(updateDoc(doc(sessions, session.id), { nextPick: lineup, shuffle: 0, updatedAt: Date.now() }), 'Saving lineup');
 }
 
 export function shuffleNext(session: Session) {
-  run(updateDoc(doc(sessionsCol, session.id), { nextPick: null, shuffle: increment(1), updatedAt: Date.now() }), 'Shuffling');
+  const { sessions } = groupRefs();
+  run(updateDoc(doc(sessions, session.id), { nextPick: null, shuffle: increment(1), updatedAt: Date.now() }), 'Shuffling');
 }
 
 // ---------------------------------------------------------------- live scoring
@@ -154,12 +158,13 @@ export function shuffleNext(session: Session) {
 export function startLiveScoring(session: Session, matchId: string, scorer: ScorerInfo) {
   const m = session.matches[matchId];
   if (!m) return;
+  const { sessions } = groupRefs();
   const typed = m.log ? null : typedLog(m.scoreA ?? 0, m.scoreB ?? 0);
   const fields: Record<string, unknown> = {
     scorer: { ...scorer, at: Date.now() },
     ...(typed !== null ? { log: typed, typedPoints: typed.length, scoreA: m.scoreA ?? 0, scoreB: m.scoreB ?? 0 } : {}),
   };
-  run(updateDoc(doc(sessionsCol, session.id), { ...under(`matches.${matchId}`, fields), updatedAt: Date.now() }), 'Starting the live score');
+  run(updateDoc(doc(sessions, session.id), { ...under(`matches.${matchId}`, fields), updatedAt: Date.now() }), 'Starting the live score');
 }
 
 /**
@@ -167,19 +172,22 @@ export function startLiveScoring(session: Session, matchId: string, scorer: Scor
  * passed when live scoring carries on from a score that was typed in (the start of the log).
  */
 export function scoreSessionMatch(session: Session, matchId: string, log: string, scorer: ScorerInfo, typedPoints?: number) {
+  const { sessions } = groupRefs();
   const { a, b } = scoresOf(log);
   const fields = { log, scoreA: a, scoreB: b, scorer: { ...scorer, at: Date.now() }, ...(typedPoints !== undefined ? { typedPoints } : {}) };
-  run(updateDoc(doc(sessionsCol, session.id), { ...under(`matches.${matchId}`, fields), updatedAt: Date.now() }), 'Saving the score');
+  run(updateDoc(doc(sessions, session.id), { ...under(`matches.${matchId}`, fields), updatedAt: Date.now() }), 'Saving the score');
 }
 
 /** Score on this phone from now on (the other phone sees who took over). */
 export function claimSessionScorer(session: Session, matchId: string, scorer: ScorerInfo) {
-  run(updateDoc(doc(sessionsCol, session.id), { [`matches.${matchId}.scorer`]: { ...scorer, at: Date.now() } }), 'Taking over the scoring');
+  const { sessions } = groupRefs();
+  run(updateDoc(doc(sessions, session.id), { [`matches.${matchId}.scorer`]: { ...scorer, at: Date.now() } }), 'Taking over the scoring');
 }
 
 /** Who serves first (for the serve indicator), or null to clear it. */
 export function setSessionFirstServe(session: Session, matchId: string, side: ServeSide | null) {
-  run(updateDoc(doc(sessionsCol, session.id), { [`matches.${matchId}.firstServe`]: side }), 'Saving who serves');
+  const { sessions } = groupRefs();
+  run(updateDoc(doc(sessions, session.id), { [`matches.${matchId}.firstServe`]: side }), 'Saving who serves');
 }
 
 // ---------------------------------------------------------------- attendance
@@ -188,6 +196,7 @@ export type JoinMode = 'fair' | 'catchUp';
 
 /** Add someone to a running session (late arrival). */
 export function addAttendee(session: Session, playerId: PlayerId, level: number, mode: JoinMode, levelOverride = false) {
+  const { sessions } = groupRefs();
   const last = lastNumber(session);
   const order = Math.max(-1, ...Object.values(session.attendees).map((a) => a.order)) + 1;
   const attendee: Attendee = {
@@ -199,7 +208,7 @@ export function addAttendee(session: Session, playerId: PlayerId, level: number,
     levelOverride,
   };
   run(
-    updateDoc(doc(sessionsCol, session.id), {
+    updateDoc(doc(sessions, session.id), {
       [`attendees.${playerId}`]: attendee,
       playerIds: arrayUnion(playerId),
       updatedAt: Date.now(),
@@ -212,13 +221,14 @@ export function addAttendee(session: Session, playerId: PlayerId, level: number,
 export function setAttendeeStatus(session: Session, playerId: PlayerId, status: AttendeeStatus, mode: JoinMode = 'fair') {
   const a = session.attendees[playerId];
   if (!a) return;
+  const { sessions } = groupRefs();
   const last = lastNumber(session);
   let catchUp = a.catchUp;
   if (status === 'available' && a.status !== 'available' && mode === 'catchUp' && last > a.since) {
     catchUp = [...catchUp, { from: a.since + 1, to: last }];
   }
   run(
-    updateDoc(doc(sessionsCol, session.id), {
+    updateDoc(doc(sessions, session.id), {
       [`attendees.${playerId}`]: { ...a, status, since: last, catchUp },
       updatedAt: Date.now(),
     }),
@@ -230,8 +240,9 @@ export function setAttendeeStatus(session: Session, playerId: PlayerId, status: 
 export function setAttendeeLevel(session: Session, playerId: PlayerId, level: number, levelOverride = true) {
   const a = session.attendees[playerId];
   if (!a) return;
+  const { sessions } = groupRefs();
   run(
-    updateDoc(doc(sessionsCol, session.id), {
+    updateDoc(doc(sessions, session.id), {
       [`attendees.${playerId}.level`]: level,
       [`attendees.${playerId}.levelOverride`]: levelOverride,
       updatedAt: Date.now(),
@@ -244,11 +255,12 @@ export function setAttendeeLevel(session: Session, playerId: PlayerId, level: nu
 
 /** End the session: matches still on court become unfinished; the session joins the all-time stats. */
 export function completeSession(session: Session, takeaways: string[]) {
+  const { sessions, historyRef } = groupRefs();
   const matches: Record<string, Match> = {};
   for (const m of Object.values(session.matches)) matches[m.id] = m.status === 'live' ? { ...m, status: 'unfinished', scorer: null } : m;
   const now = Date.now();
   const batch = writeBatch(db);
-  batch.update(doc(sessionsCol, session.id), {
+  batch.update(doc(sessions, session.id), {
     matches,
     status: 'completed',
     takeaways,
@@ -257,37 +269,41 @@ export function completeSession(session: Session, takeaways: string[]) {
     updatedAt: now,
     edits: arrayUnion(editEntry(null, 'Ended the session')),
   });
-  putHistory(batch, { ...session, matches, status: 'completed' });
+  putHistory(batch, { ...session, matches, status: 'completed' }, historyRef);
   run(batch.commit(), 'Ending session');
 }
 
 /** Back to live (e.g. ended by mistake). It leaves the all-time stats until ended again. */
 export function reopenSession(session: Session) {
+  const { sessions, historyRef } = groupRefs();
   const batch = writeBatch(db);
-  batch.update(doc(sessionsCol, session.id), { status: 'live', completedAt: null, updatedAt: Date.now(), edits: arrayUnion(editEntry(null, 'Reopened the session')) });
+  batch.update(doc(sessions, session.id), { status: 'live', completedAt: null, updatedAt: Date.now(), edits: arrayUnion(editEntry(null, 'Reopened the session')) });
   batch.set(historyRef, { sessions: { [session.id]: deleteField() } }, { merge: true });
   run(batch.commit(), 'Reopening session');
 }
 
 export function updateSessionDetails(session: Session, patch: { date: string; title: string; pointsToWin: number }) {
+  const { sessions, historyRef } = groupRefs();
   if (session.status === 'completed') {
     const batch = writeBatch(db);
-    batch.update(doc(sessionsCol, session.id), { ...patch, updatedAt: Date.now() });
-    putHistory(batch, { ...session, ...patch });
+    batch.update(doc(sessions, session.id), { ...patch, updatedAt: Date.now() });
+    putHistory(batch, { ...session, ...patch }, historyRef);
     run(batch.commit(), 'Saving session');
   } else {
-    run(updateDoc(doc(sessionsCol, session.id), { ...patch, updatedAt: Date.now() }), 'Saving session');
+    run(updateDoc(doc(sessions, session.id), { ...patch, updatedAt: Date.now() }), 'Saving session');
   }
 }
 
 export function updateTakeaways(session: Session, takeaways: string[] | null) {
-  run(updateDoc(doc(sessionsCol, session.id), { takeaways, updatedAt: Date.now() }), 'Saving takeaways');
+  const { sessions } = groupRefs();
+  run(updateDoc(doc(sessions, session.id), { takeaways, updatedAt: Date.now() }), 'Saving takeaways');
 }
 
 /** Move the session to Recently deleted (Admin page) for 30 days; it leaves the stats straight away. */
 export function deleteSession(session: Session) {
+  const { sessions, trash, historyRef } = groupRefs();
   const batch = writeBatch(db);
-  batch.set(doc(trashCol, session.id), {
+  batch.set(doc(trash, session.id), {
     kind: 'session',
     title: session.title,
     date: session.date,
@@ -295,7 +311,7 @@ export function deleteSession(session: Session) {
     deletedAt: Date.now(),
     deletedBy: editor().name,
   });
-  batch.delete(doc(sessionsCol, session.id));
+  batch.delete(doc(sessions, session.id));
   batch.set(historyRef, { sessions: { [session.id]: deleteField() } }, { merge: true });
   run(batch.commit(), 'Deleting session');
 }

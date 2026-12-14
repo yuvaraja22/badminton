@@ -14,16 +14,23 @@ export type Restorable = (typeof RESTORABLE)[number];
 
 export type Docs = Record<string, Record<string, unknown>>;
 
+export interface BackupGroupInfo {
+  slug: string;
+  name: string;
+}
+
 export interface Backup {
   app: 'badminton-stats';
   version: 2;
   exportedAt: string;
+  group?: BackupGroupInfo;
   collections: Partial<Record<(typeof COLLECTIONS)[number], Docs>>;
 }
 
 /** What a backup file holds, ready to compare with what's in the app now. */
 export interface ParsedBackup {
   exportedAt: string;
+  group?: BackupGroupInfo;
   docs: Record<Restorable, Docs>;
 }
 
@@ -71,6 +78,13 @@ function sessionFromHistory(id: string, h: HistorySession): Omit<Session, 'id'> 
   });
 }
 
+function parseGroupInfo(raw: unknown): BackupGroupInfo | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const g = raw as Record<string, unknown>;
+  if (typeof g.slug !== 'string' || !g.slug.trim()) return undefined;
+  return { slug: g.slug.trim(), name: typeof g.name === 'string' && g.name.trim() ? g.name.trim() : g.slug.trim() };
+}
+
 /** Read a backup file: this version's, or the older "players + history + tournaments" kind. */
 export function parseBackup(text: string): ParsedBackup {
   const raw = JSON.parse(text) as Record<string, unknown>;
@@ -78,7 +92,8 @@ export function parseBackup(text: string): ParsedBackup {
   if (raw.app === 'badminton-stats' && raw.collections && typeof raw.collections === 'object') {
     const c = raw.collections as Record<string, Docs | undefined>;
     for (const name of RESTORABLE) docs[name] = c[name] ?? {};
-    return { exportedAt: String(raw.exportedAt ?? ''), docs };
+    const group = parseGroupInfo(raw.group);
+    return { exportedAt: String(raw.exportedAt ?? ''), ...(group ? { group } : {}), docs };
   }
   if (Array.isArray(raw.players) && raw.history && typeof raw.history === 'object') {
     for (const p of raw.players as Record<string, unknown>[]) if (typeof p.id === 'string') docs.players[p.id] = strip(p);

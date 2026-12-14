@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { CalendarDays, ChevronRight, Plus, Trophy } from 'lucide-react';
-import { useAuth, useData } from '../lib/data/context';
+import { useAuth, useData, useGroup } from '../lib/data/context';
 import { summarizeHistory } from '../lib/engine/alltime';
 import { todayISO } from '../lib/format';
 import { Badge, LiveDot } from '../components/ui/Badge';
@@ -24,6 +24,7 @@ interface Entry {
 export default function SessionsPage() {
   const { sessionHistory, nameOf, liveSessions, players, tournaments, ready } = useData();
   const { isAdmin } = useAuth();
+  const { href } = useGroup();
   const [playerId, setPlayerId] = useState('');
   const [starting, setStarting] = useState(false);
   const summaries = useMemo(() => summarizeHistory(sessionHistory, nameOf), [sessionHistory, nameOf]);
@@ -38,7 +39,7 @@ export default function SessionsPage() {
       date: s.date,
       stage: 0,
       row: (
-        <Link to={`/sessions/${s.id}`} className="flex items-center gap-3.5 px-4 py-3.5 hover:bg-surface-2">
+        <Link to={href(`/sessions/${s.id}`)} className="flex items-center gap-3.5 px-4 py-3.5 hover:bg-surface-2">
           <DateStub date={s.date} tone="chip" />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
@@ -66,7 +67,7 @@ export default function SessionsPage() {
       date: s.date,
       stage: 2,
       row: (
-        <Link to={`/sessions/${s.id}`} className="flex items-center gap-3.5 px-4 py-3.5 hover:bg-surface-2">
+        <Link to={href(`/sessions/${s.id}`)} className="flex items-center gap-3.5 px-4 py-3.5 hover:bg-surface-2">
           <DateStub date={s.date} />
           <div className="min-w-0 flex-1">
             <div className="truncate font-bold tracking-tight">{s.title}</div>

@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { useHoldUpdates } from '../../lib/appUpdate';
 import { cn } from '../../lib/cn';
-import { useAuth, useData } from '../../lib/data/context';
+import { useAuth, useData, useGroup } from '../../lib/data/context';
 import {
   adminCancelAuction,
   adminDismissLotBanner,
@@ -376,6 +376,7 @@ function FinalizePanel({
   onBackToUnsold?: () => void;
 }) {
   const { nameOf, playersById } = useData();
+  const { href } = useGroup();
   const navigate = useNavigate();
   const leftovers = useMemo(() => leftoverPlayers(auction), [auction]);
   const [spots, setSpots] = useState<Record<PlayerId, LeftoverSpot>>(() => {
@@ -394,7 +395,7 @@ function FinalizePanel({
     try {
       await adminFinalizeAuction(auction.id, spots);
       toast('Teams saved to tournament', 'success');
-      navigate(`/tournaments/${tournament.id}?tab=teams`, { replace: true });
+      navigate(href(`/tournaments/${tournament.id}?tab=teams`), { replace: true });
     } catch (e) {
       toast((e as Error).message, 'error');
       setSaving(false);
@@ -507,14 +508,17 @@ export function AuctionRoom({ tournament, auction }: { tournament: Tournament; a
 
   const { nameOf, playersById, ratings } = useData();
   const { isAdmin, playerId: myPlayerId, user, signIn } = useAuth();
+  const { archived, href, fullUrl } = useGroup();
   const navigate = useNavigate();
 
   const myCaptainTeam: TeamKey | null =
-    myPlayerId && myPlayerId === auction.teams.a.captainId
-      ? 'a'
-      : myPlayerId && myPlayerId === auction.teams.b.captainId
-        ? 'b'
-        : null;
+    archived
+      ? null
+      : myPlayerId && myPlayerId === auction.teams.a.captainId
+        ? 'a'
+        : myPlayerId && myPlayerId === auction.teams.b.captainId
+          ? 'b'
+          : null;
 
   const lot = auction.currentLot;
   const sealed = useSealedLotBids(auction, myCaptainTeam);
@@ -546,7 +550,7 @@ export function AuctionRoom({ tournament, auction }: { tournament: Tournament; a
     shareLink({
       title: `${tournament.name} · Player Auction`,
       text: `Watch the live player auction for ${tournament.name}`,
-      url: `${window.location.origin}/tournaments/${tournament.id}/auction`,
+      url: fullUrl(`/tournaments/${tournament.id}/auction`),
     });
 
   const isPaused = auction.status === 'paused';
@@ -1465,7 +1469,7 @@ export function AuctionRoom({ tournament, auction }: { tournament: Tournament; a
                   'cancel',
                   async () => {
                     await adminCancelAuction(auction.id);
-                    navigate(`/tournaments/${tournament.id}?tab=teams`, { replace: true });
+                    navigate(href(`/tournaments/${tournament.id}?tab=teams`), { replace: true });
                   },
                   'Auction cancelled',
                 );

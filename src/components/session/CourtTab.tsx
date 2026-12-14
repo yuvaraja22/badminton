@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { CheckCircle2, Pencil, Play, Radio, Shuffle, UserPlus, Users } from 'lucide-react';
 import { useHoldUpdates } from '../../lib/appUpdate';
-import { useData } from '../../lib/data/context';
+import { useData, useGroup } from '../../lib/data/context';
 import { saveMatch, setNextPick, shuffleNext, startLiveScoring, startMatch } from '../../lib/data/mutations';
 import { useQueuePlan } from '../../lib/data/usePlan';
 import { useScorer } from '../../lib/data/useScorer';
@@ -49,6 +49,7 @@ function NowPlaying({
   onEdit: () => void;
 }) {
   const chanceOf = useWinChance();
+  const { href } = useGroup();
   const navigate = useNavigate();
   const me = useScorer();
   const chance = skills ? chanceOf(match.teamA, match.teamB, skills) : null;
@@ -60,7 +61,7 @@ function NowPlaying({
   const [odd, setOdd] = useState<string | null>(null);
   // Being scored point by point on someone's phone: the score follows the scorer, not these boxes.
   const scoring = Boolean(match.log) || Boolean(match.scorer);
-  const scorerPath = `/sessions/${session.id}/matches/${match.id}`;
+  const scorerPath = href(`/sessions/${session.id}/matches/${match.id}`);
   const dirty = !scoring && (a !== (match.scoreA?.toString() ?? '') || b !== (match.scoreB?.toString() ?? '') || stopped);
   // Typed but not saved yet: a new version of the app waits instead of reloading the page.
   useHoldUpdates(isAdmin && dirty);

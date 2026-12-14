@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { ChevronLeft, ChevronRight, Play, RotateCcw } from 'lucide-react';
-import { useAuth, useData } from '../../lib/data/context';
+import { useAuth, useData, useGroup } from '../../lib/data/context';
 import { resumeTournamentMatch, startTournamentMatch } from '../../lib/data/mutations';
 import { useScorer } from '../../lib/data/useScorer';
 import { marginLabel } from '../../lib/engine/labels';
@@ -51,6 +51,7 @@ function SideBlock({ t, m, team, won }: { t: Tournament; m: TournamentMatch; tea
 export function MatchSummary({ t, m }: { t: Tournament; m: TournamentMatch }) {
   const { isAdmin } = useAuth();
   const { nameOf } = useData();
+  const { href } = useGroup();
   const me = useScorer();
   const navigate = useNavigate();
   const [pick, setPick] = useState<{ match: TournamentMatch; mode: 'start' | 'reopen' } | null>(null);
@@ -78,7 +79,7 @@ export function MatchSummary({ t, m }: { t: Tournament; m: TournamentMatch }) {
         await resumeTournamentMatch(t, target.id, me, court, nameOf);
       } else {
         const ok = await startTournamentMatch(t, target.id, me, court, nameOf);
-        if (ok) navigate(`/tournaments/${t.id}/matches/${target.id}`);
+        if (ok) navigate(href(`/tournaments/${t.id}/matches/${target.id}`));
       }
     } finally {
       setBusy(false);
@@ -108,7 +109,7 @@ export function MatchSummary({ t, m }: { t: Tournament; m: TournamentMatch }) {
 
   return (
     <div className="space-y-4">
-      <Link to={`/tournaments/${t.id}`} className="inline-flex items-center gap-1 rounded-full py-1 pr-3 text-sm font-semibold text-muted hover:text-ink">
+      <Link to={href(`/tournaments/${t.id}`)} className="inline-flex items-center gap-1 rounded-full py-1 pr-3 text-sm font-semibold text-muted hover:text-ink">
         <ChevronLeft size={16} /> {t.name}
       </Link>
       <div className="flex items-end justify-between gap-3">
@@ -158,12 +159,12 @@ export function MatchSummary({ t, m }: { t: Tournament; m: TournamentMatch }) {
 
       <nav className="flex gap-2" aria-label="Other matches">
         {prev && (
-          <Link to={matchPath(t, prev.order)!} className="flex flex-1 items-center gap-1 rounded-full border border-line px-4 py-2.5 text-sm font-semibold hover:bg-surface-2">
+          <Link to={href(matchPath(t, prev.order)!)} className="flex flex-1 items-center gap-1 rounded-full border border-line px-4 py-2.5 text-sm font-semibold hover:bg-surface-2">
             <ChevronLeft size={16} /> {matchCode(prev.order)}
           </Link>
         )}
         {next && (
-          <Link to={matchPath(t, next.order)!} className="flex flex-1 items-center justify-end gap-1 rounded-full border border-line px-4 py-2.5 text-sm font-semibold hover:bg-surface-2">
+          <Link to={href(matchPath(t, next.order)!)} className="flex flex-1 items-center justify-end gap-1 rounded-full border border-line px-4 py-2.5 text-sm font-semibold hover:bg-surface-2">
             {matchCode(next.order)} <ChevronRight size={16} />
           </Link>
         )}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
-import { ArchiveRestore, Database, Download, Inbox, LogOut, RefreshCw, Settings, ShieldCheck, Trash2, Upload, UserCheck, UserPlus } from 'lucide-react';
-import { useAuth, useData } from '../lib/data/context';
+import { Archive, ArchiveRestore, ChevronRight, Database, Download, Inbox, Layers, LogOut, RefreshCw, Settings, ShieldCheck, Trash2, Upload, UserCheck, UserPlus } from 'lucide-react';
+import { useAuth, useData, useGroup } from '../lib/data/context';
 import {
   addAdmin,
   approveClaim,
@@ -20,11 +20,13 @@ import {
   saveConfig,
   setPlayerLink,
   TRASH_DAYS,
+  updateGroupMeta,
   type Missing,
   type ParsedBackup,
 } from '../lib/data/mutations';
 import { useLinkClaims } from '../lib/data/useClaims';
 import { defaultSessionTitle, formatStamp, listJoin, shortDate } from '../lib/format';
+import { displayGroupName } from '../lib/groups';
 import { toast } from '../lib/toast';
 import type { LinkClaim, PlayerId, TrashEntry } from '../lib/types';
 import { AdminOnly } from '../components/AdminOnly';
@@ -390,22 +392,24 @@ const WHAT: Record<keyof Missing, [string, string]> = {
   events: ['planned session', 'planned sessions'],
 };
 
-function DataCard() {
-  const { sessionHistory: history } = useData();
+function DataCard({ readOnly = false }: { readOnly?: boolean }) {
+  const { sessionHistory: history, config } = useData();
+  const { group, slug } = useGroup();
   const [busy, setBusy] = useState<'rebuild' | 'backup' | 'restore' | null>(null);
   const [restoring, setRestoring] = useState<{ backup: ParsedBackup; missing: Missing } | null>(null);
   const bytes = new Blob([JSON.stringify(history)]).size;
   const usedPct = Math.round((bytes / (1024 * 1024)) * 100);
+  const groupLabel = displayGroupName(group, config.groupName);
 
   const backup = async () => {
     setBusy('backup');
     try {
-      const data = await exportBackup();
+      const data = await exportBackup({ slug, name: groupLabel });
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `badminton-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `badminton-backup-${slug}-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 30000);
       toast('Backup downloaded', 'success');
@@ -431,54 +435,60 @@ function DataCard() {
   const missingLines = restoring
     ? (Object.keys(WHAT) as (keyof Missing)[]).filter((k) => restoring.missing[k].length).map((k) => `${restoring.missing[k].length} ${WHAT[k][restoring.missing[k].length === 1 ? 0 : 1]}`)
     : [];
+  const backupGroup = restoring?.backup.group;
+  const groupMismatch = Boolean(backupGroup && backupGroup.slug !== slug);
 
   return (
     <Card>
       <CardHeader title="Data" action={<Database size={18} className="text-muted" />} />
       <div className="space-y-3 p-4 text-sm">
         <p className="text-muted">
-          All-time stats come from one compact summary document ({Math.max(1, Math.round(bytes / 1024))} KB, {usedPct}% of Firestore's 1 MB limit), so a visit costs only a few reads
+          All-time stats for <strong>{groupLabel}</strong> come from one compact summary document ({Math.max(1, Math.round(bytes / 1024))} KB, {usedPct}% of Firestore's 1 MB limit), so a visit costs only a few reads
           on the free plan.
         </p>
         <p className="text-muted">
-          A backup holds everything: players, every session and tournament, plans and settings. Restoring one only brings back what's missing from the app now; it never changes
+          A backup holds everything for this group: players, every session and tournament, plans and settings. Restoring one only brings back what's missing from this group now; it never changes
           anything that's still there.
         </p>
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" disabled={busy !== null} onClick={backup}>
             <Download size={15} /> {busy === 'backup' ? 'Preparing…' : 'Download backup'}
           </Button>
-          <label className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full border border-line bg-surface px-5 text-[15px] font-semibold hover:bg-surface-2">
-            <Upload size={15} /> {busy === 'restore' ? 'Reading…' : 'Restore from backup'}
-            <input
-              type="file"
-              accept="application/json,.json"
-              className="sr-only"
-              disabled={busy !== null}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                if (file) void pickFile(file);
-              }}
-            />
-          </label>
-          <Button
-            variant="secondary"
-            disabled={busy !== null}
-            onClick={async () => {
-              setBusy('rebuild');
-              try {
-                const n = await rebuildHistory();
-                toast(`Rebuilt stats from ${n} sessions`, 'success');
-              } catch (e) {
-                toast(`Rebuild failed: ${(e as Error).message}`, 'error');
-              } finally {
-                setBusy(null);
-              }
-            }}
-          >
-            <RefreshCw size={15} /> {busy === 'rebuild' ? 'Rebuilding…' : 'Rebuild stats'}
-          </Button>
+          {!readOnly && (
+            <>
+              <label className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full border border-line bg-surface px-5 text-[15px] font-semibold hover:bg-surface-2">
+                <Upload size={15} /> {busy === 'restore' ? 'Reading…' : 'Restore from backup'}
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  className="sr-only"
+                  disabled={busy !== null}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) void pickFile(file);
+                  }}
+                />
+              </label>
+              <Button
+                variant="secondary"
+                disabled={busy !== null}
+                onClick={async () => {
+                  setBusy('rebuild');
+                  try {
+                    const n = await rebuildHistory();
+                    toast(`Rebuilt stats from ${n} sessions`, 'success');
+                  } catch (e) {
+                    toast(`Rebuild failed: ${(e as Error).message}`, 'error');
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+              >
+                <RefreshCw size={15} /> {busy === 'rebuild' ? 'Rebuilding…' : 'Rebuild stats'}
+              </Button>
+            </>
+          )}
         </div>
       </div>
       <Dialog
@@ -514,12 +524,17 @@ function DataCard() {
           <p>
             Backup from <strong>{restoring?.backup.exportedAt ? formatStamp(Date.parse(restoring.backup.exportedAt)) : 'an unknown date'}</strong>.
           </p>
+          {groupMismatch && backupGroup && (
+            <Notice tone="warn">
+              This backup was exported from <strong>{backupGroup.name}</strong> (<code>/{backupGroup.slug}</code>), but you're currently in <strong>{groupLabel}</strong> (<code>/{slug}</code>). Double-check before restoring!
+            </Notice>
+          )}
           {missingLines.length ? (
             <p>
-              Not in the app now: <strong>{listJoin(missingLines)}</strong>. Restoring adds them back; nothing else changes.
+              Not in this group now: <strong>{listJoin(missingLines)}</strong>. Restoring adds them back; nothing else changes.
             </p>
           ) : (
-            <Notice tone="good">Everything in this backup is already in the app. Nothing to restore.</Notice>
+            <Notice tone="good">Everything in this backup is already in this group. Nothing to restore.</Notice>
           )}
         </div>
       </Dialog>
@@ -527,28 +542,109 @@ function DataCard() {
   );
 }
 
+function AllGroupsCard() {
+  return (
+    <Link to="/groups" className="group block">
+      <Card className="flex items-center gap-3.5 p-4 transition hover:bg-surface-2/60">
+        <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-chip text-chip-ink">
+          <Layers size={18} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block font-bold tracking-tight">Manage all groups</span>
+          <span className="block text-sm text-muted">Create new groups, assign group admins, archive groups, and manage owners.</span>
+        </span>
+        <ChevronRight size={18} className="shrink-0 text-muted transition group-hover:translate-x-0.5" />
+      </Card>
+    </Link>
+  );
+}
+
 export default function AdminPage() {
-  const { isAdmin, user, signOut, loading } = useAuth();
-  const { ready } = useData();
+  const { isAdmin, canManage, isSuperAdmin, user, signOut, loading } = useAuth();
+  const { ready, config } = useData();
+  const { group, archived } = useGroup();
+  const [unarchiving, setUnarchiving] = useState(false);
+
   if (loading || !ready) return <Spinner />;
-  if (!isAdmin) return <AdminOnly what="manage the app" />;
+  if (!canManage) return <AdminOnly what="manage this group" />;
+
+  const groupLabel = displayGroupName(group, config.groupName);
+
+  if (archived) {
+    return (
+      <div className="space-y-4">
+        <PageTitle
+          title="Admin"
+          subtitle={`${groupLabel} · Signed in as ${user?.email}`}
+          action={
+            <Button variant="secondary" size="sm" onClick={signOut}>
+              <LogOut size={15} /> Sign out
+            </Button>
+          }
+        />
+        <Card className="p-4">
+          <div className="space-y-3 text-sm">
+            <div className="flex items-center gap-2 font-bold">
+              <Archive size={17} className="text-warn" /> This group is archived
+            </div>
+            <p className="text-muted">
+              Stats, past sessions, and player profiles stay readable, but editing is locked until an app owner unarchives the group.
+            </p>
+            {isSuperAdmin && (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  disabled={unarchiving}
+                  onClick={async () => {
+                    setUnarchiving(true);
+                    try {
+                      await updateGroupMeta(group, { archived: false });
+                      toast(`${groupLabel} is active again`, 'success');
+                    } catch (e) {
+                      toast(`Couldn't unarchive: ${(e as Error).message}`, 'error');
+                    } finally {
+                      setUnarchiving(false);
+                    }
+                  }}
+                >
+                  <ArchiveRestore size={15} /> {unarchiving ? 'Unarchiving…' : 'Unarchive group'}
+                </Button>
+                <Link to="/groups">
+                  <Button variant="secondary" size="sm">
+                    <Layers size={15} /> Manage groups
+                  </Button>
+                </Link>
+              </div>
+            )}
+          </div>
+        </Card>
+        <DataCard readOnly />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <PageTitle
         title="Admin"
-        subtitle={`Signed in as ${user?.email}`}
+        subtitle={`${groupLabel} · Signed in as ${user?.email}`}
         action={
           <Button variant="secondary" size="sm" onClick={signOut}>
             <LogOut size={15} /> Sign out
           </Button>
         }
       />
-      <RequestsCard />
-      <SettingsCard />
-      <PlayerAccountsCard />
-      <AdminsCard />
-      <TrashCard />
-      <DataCard />
+      {isSuperAdmin && <AllGroupsCard />}
+      {isAdmin && (
+        <>
+          <RequestsCard />
+          <SettingsCard />
+          <PlayerAccountsCard />
+          <AdminsCard />
+          <TrashCard />
+          <DataCard />
+        </>
+      )}
     </div>
   );
 }

@@ -7,6 +7,7 @@ import type {
   AuctionTeamState,
   CurrentLot,
   EditEntry,
+  GroupMeta,
   HistorySession,
   LinkClaim,
   Match,
@@ -382,3 +383,15 @@ export function toSealedBid(d: DocumentData): SealedBidDoc | null {
     at: num(d.at, 0),
   };
 }
+
+export function toGroupMeta(slug: string, d: DocumentData): GroupMeta {
+  return {
+    slug,
+    name: typeof d.name === 'string' && d.name.trim() ? d.name.trim() : slug,
+    storage: d.storage === 'root' ? 'root' : 'subcollection',
+    archived: d.archived === true,
+    createdAt: num(d.createdAt, 0),
+    ...(typeof d.createdBy === 'string' && d.createdBy ? { createdBy: d.createdBy } : {}),
+  };
+}
+

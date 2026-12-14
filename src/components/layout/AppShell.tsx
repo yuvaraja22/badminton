@@ -18,7 +18,7 @@ import { useAuth, useData, useGroup } from '../../lib/data/context';
 import { useAllGroups } from '../../lib/data/useAllGroups';
 import { useLinkClaims } from '../../lib/data/useClaims';
 import { usingEmulators } from '../../lib/firebase';
-import { displayGroupName, getVisitedGroups, groupHref, subscribeVisitedGroups } from '../../lib/groups';
+import { displayGroupName, getVisitedGroups, groupHref, recordVisitedGroup, subscribeVisitedGroups } from '../../lib/groups';
 import { OpenInAppTip } from '../InstallCard';
 import { Logo } from '../Logo';
 import { SyncPill } from '../SyncPill';
@@ -61,20 +61,20 @@ function AccountButton() {
   );
 }
 
-/** Header brand showing the active group's name, with a switcher dropdown when relevant (2+ groups or super-admin). */
+/** Header brand showing the active group's name, with a switcher dropdown whenever multiple active groups exist (or for super-admins). */
 function GroupBrand() {
   const { group, slug, href } = useGroup();
   const { config } = useData();
   const { isSuperAdmin } = useAuth();
   const navigate = useNavigate();
   const visited = useSyncExternalStore(subscribeVisitedGroups, getVisitedGroups, () => []);
-  const allGroups = useAllGroups(isSuperAdmin);
+  const allGroups = useAllGroups();
 
   const label = displayGroupName(group, config.groupName);
 
-  // Super-admins see all active groups (+ current if archived); regular users see groups they've visited.
+  // Everyone sees all active groups (+ current if archived), falling back to locally visited groups while loading.
   const switcherOptions: { slug: string; name: string; archived?: boolean }[] = (() => {
-    if (isSuperAdmin && allGroups) {
+    if (allGroups) {
       return allGroups
         .filter((g) => !g.archived || g.slug === slug)
         .map((g) => ({ slug: g.slug, name: g.slug === slug ? label : g.name, archived: g.archived }));
@@ -104,7 +104,10 @@ function GroupBrand() {
       label: g.archived ? `${g.name} (archived)` : g.name,
       checked: g.slug === slug,
       onClick: () => {
-        if (g.slug !== slug) navigate(groupHref(g.slug));
+        if (g.slug !== slug) {
+          recordVisitedGroup(g.slug, g.name, Boolean(g.archived));
+          navigate(groupHref(g.slug));
+        }
       },
     })),
     ...(isSuperAdmin ? [{ label: 'Manage groups', icon: <Layers size={16} />, onClick: () => navigate('/groups') }] : []),

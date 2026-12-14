@@ -1,15 +1,34 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_GROUP_SLUG,
   displayGroupName,
+  forgetVisitedGroup,
+  getLastGroupSlug,
+  getVisitedGroups,
   groupHref,
   isValidGroupSlug,
+  recordVisitedGroup,
   RESERVED_GROUP_SLUGS,
   slugifyGroupName,
   validateGroupSlug,
 } from './groups';
 
+function mockLocalStorage() {
+  const store = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, v),
+    removeItem: (k: string) => store.delete(k),
+    clear: () => store.clear(),
+  });
+  return store;
+}
+
 describe('group slug helpers', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('slugifies group names into clean URL segments', () => {
     expect(slugifyGroupName('Chennai')).toBe('chennai');
     expect(slugifyGroupName('Chennai Smashers!!')).toBe('chennai-smashers');
@@ -54,5 +73,35 @@ describe('group slug helpers', () => {
     expect(displayGroupName({ name: 'Bangalore' }, 'Indiranagar Club')).toBe('Indiranagar Club');
     expect(displayGroupName({ name: 'Chennai' }, 'Chennai')).toBe('Chennai');
     expect(displayGroupName({ name: 'Chennai' }, '')).toBe('Chennai');
+  });
+
+  it('remembers the last-opened active group and handles archived or deleted groups safely', () => {
+    mockLocalStorage();
+
+    // Defaults to Bangalore on a fresh device.
+    expect(getLastGroupSlug()).toBe(DEFAULT_GROUP_SLUG);
+
+    // Switching to Chennai saves it as the last opened group.
+    recordVisitedGroup('bangalore', 'Bangalore');
+    recordVisitedGroup('chennai', 'Chennai');
+    expect(getLastGroupSlug()).toBe('chennai');
+    expect(getVisitedGroups().map((g) => g.slug)).toEqual(['chennai', 'bangalore']);
+
+    // Switching back to Bangalore updates the remembered group.
+    recordVisitedGroup('bangalore', 'Bangalore');
+    expect(getLastGroupSlug()).toBe('bangalore');
+
+    // Visiting an archived group does not trap '/' on it, and archiving the remembered group clears it.
+    recordVisitedGroup('chennai', 'Chennai');
+    expect(getLastGroupSlug()).toBe('chennai');
+    recordVisitedGroup('chennai', 'Chennai', true);
+    expect(getLastGroupSlug()).toBe(DEFAULT_GROUP_SLUG);
+
+    // Forgetting a deleted group removes it from both lastGroup and visited history.
+    recordVisitedGroup('chennai', 'Chennai');
+    expect(getLastGroupSlug()).toBe('chennai');
+    forgetVisitedGroup('chennai');
+    expect(getLastGroupSlug()).toBe(DEFAULT_GROUP_SLUG);
+    expect(getVisitedGroups().map((g) => g.slug)).toEqual(['bangalore']);
   });
 });

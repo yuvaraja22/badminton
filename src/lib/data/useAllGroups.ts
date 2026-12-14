@@ -6,10 +6,11 @@ import { toGroupMeta } from './convert';
 import { groupsCol } from './groupScope';
 
 /**
- * Live list of every group (super-admins only; always includes Bangalore even before its registry doc exists).
- * Non-super-admins never subscribe to /groups.
+ * Live list of every group (always includes Bangalore even before its registry doc exists).
+ * Returns null while loading or if /groups cannot be listed yet (e.g. before updated rules deploy),
+ * letting callers fall back gracefully to locally visited groups.
  */
-export function useAllGroups(enabled: boolean): GroupMeta[] | null {
+export function useAllGroups(enabled = true): GroupMeta[] | null {
   const [groups, setGroups] = useState<GroupMeta[] | null>(null);
 
   useEffect(() => {
@@ -28,7 +29,9 @@ export function useAllGroups(enabled: boolean): GroupMeta[] | null {
         });
         setGroups(list);
       },
-      () => setGroups([defaultRootGroup()]),
+      (err) => {
+        setGroups(err.code === 'permission-denied' ? null : [defaultRootGroup()]);
+      },
     );
   }, [enabled]);
 

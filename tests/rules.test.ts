@@ -459,7 +459,7 @@ describe('firestore.rules', () => {
     await assertSucceeds(getDocs(collection(adm, 'auctions/sealed1/sealedBids')));
   });
 
-  it('enforces unlisted groups, super-admin creation, cross-group isolation, archived read-only, and subcollection auctions', async () => {
+  it('enforces public group listing, super-admin creation, cross-group isolation, archived read-only, and subcollection auctions', async () => {
     const owner = () => env.authenticatedContext('owner', { email: 'owner@example.com', email_verified: true }).firestore();
     const chennaiAdmin = () => env.authenticatedContext('cadmin', { email: 'chennai-admin@example.com', email_verified: true }).firestore();
     const chennaiCapA = () => env.authenticatedContext('ccapa', { email: 'karthik@example.com', email_verified: true }).firestore();
@@ -476,12 +476,12 @@ describe('firestore.rules', () => {
     await assertSucceeds(getDocs(collection(owner(), 'superAdmins')));
     await assertFails(setDoc(doc(admin(), 'superAdmins/admin@example.com'), { addedAt: 2 }));
 
-    // Non-superAdmins cannot create groups or list /groups.
+    // Non-superAdmins cannot create groups, though everyone can list /groups for the group switcher.
     const chennaiMeta = { name: 'Chennai', storage: 'subcollection', archived: false, createdAt: 100, createdBy: 'owner@example.com' };
     await assertFails(setDoc(doc(admin(), 'groups/chennai'), chennaiMeta));
     await assertFails(setDoc(doc(viewer(), 'groups/chennai'), chennaiMeta));
-    await assertFails(getDocs(collection(anon(), 'groups')));
-    await assertFails(getDocs(collection(admin(), 'groups')));
+    await assertSucceeds(getDocs(collection(anon(), 'groups')));
+    await assertSucceeds(getDocs(collection(admin(), 'groups')));
 
     // Reserved/malformed slugs and wrong storage types are rejected even for super-admins.
     await assertFails(setDoc(doc(owner(), 'groups/sessions'), chennaiMeta));
@@ -498,11 +498,13 @@ describe('firestore.rules', () => {
     createBatch.set(doc(oDb, 'groups/chennai/admins/chennai-admin@example.com'), { addedAt: 100 });
     await assertSucceeds(createBatch.commit());
 
-    // Unlisted group privacy: anyone with the slug can get /groups/chennai, but still cannot list /groups.
+    // Everyone can read and list /groups for the header switcher, while only super-admins can update/delete them.
     await assertSucceeds(getDoc(doc(anon(), 'groups/chennai')));
-    await assertFails(getDocs(collection(anon(), 'groups')));
-    await assertFails(getDocs(collection(chennaiAdmin(), 'groups')));
+    await assertSucceeds(getDocs(collection(anon(), 'groups')));
+    await assertSucceeds(getDocs(collection(chennaiAdmin(), 'groups')));
     await assertSucceeds(getDocs(collection(oDb, 'groups')));
+    await assertFails(updateDoc(doc(chennaiAdmin(), 'groups/chennai'), { name: 'Hijacked' }));
+    await assertFails(deleteDoc(doc(chennaiAdmin(), 'groups/chennai')));
 
     // Chennai admin can manage Chennai players, sessions, events, links, and admins — NOT Bangalore!
     const cDb = chennaiAdmin();

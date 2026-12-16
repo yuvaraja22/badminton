@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { deleteMatch, saveMatch } from '../../lib/data/mutations';
 import { newId } from '../../lib/ids';
-import { checkScores, lineupComplete } from '../../lib/lineup';
+import { checkScores, lineupComplete, scorePairKey } from '../../lib/lineup';
 import { maxPointsFor, validFinalScore } from '../../lib/engine/scoring';
 import { matchCode } from '../../lib/format';
 import type { Lineup, Match, Session } from '../../lib/types';
@@ -47,7 +47,8 @@ function MatchForm({ session, match, options, onDone }: { session: Session; matc
   // An unusual final score the admin has been warned about once (saving it again keeps it).
   const [odd, setOdd] = useState<string | null>(null);
   const maxPoints = maxPointsFor(session.pointsToWin);
-  const warned = odd !== null && odd === `${scoreA.trim()}-${scoreB.trim()}`;
+  const scoreKey = scorePairKey(scoreA, scoreB);
+  const warned = odd !== null && scoreKey !== null && odd === scoreKey;
 
   const save = () => {
     if (!lineupComplete(lineup)) return setError('Pick four different players.');

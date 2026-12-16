@@ -49,3 +49,25 @@ export function checkScores(a: string, b: string, status: Match['status']): Scor
   }
   return { ok: true, scoreA, scoreB };
 }
+
+export interface ScoreDraft {
+  base: string;
+  value: string;
+}
+
+/**
+ * Resolve a controlled score input against the saved score: keep the user's draft while the saved
+ * value still matches what they started editing from, and adopt the new saved value when it changes
+ * externally (e.g. from the Edit dialog or another admin).
+ */
+export function resolveScoreDraft(saved: number | null, draft: ScoreDraft | null): string {
+  const base = saved?.toString() ?? '';
+  return draft && draft.base === base ? draft.value : base;
+}
+
+/** Canonical "A-B" key for two valid integer score inputs (so "05" and "5" match), or null if incomplete/invalid. */
+export function scorePairKey(a: string, b: string): string | null {
+  const check = checkScores(a, b, 'live');
+  if (!check.ok || check.scoreA === null || check.scoreB === null) return null;
+  return `${check.scoreA}-${check.scoreB}`;
+}

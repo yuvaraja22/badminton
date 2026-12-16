@@ -93,7 +93,7 @@ export function MatchesTab({ session, isAdmin }: { session: Session; isAdmin: bo
                     {m.status === 'live' && (
                       <Link to={pathOf(m)}>
                         <Badge tone="live">
-                          <LiveDot /> {scoring ? `${m.scoreA ?? 0}–${m.scoreB ?? 0}` : 'On court'}
+                          <LiveDot /> {scoring || (m.scoreA != null && m.scoreB != null) ? `${m.scoreA ?? 0}–${m.scoreB ?? 0}` : 'On court'}
                         </Badge>
                       </Link>
                     )}

@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ChevronLeft, ChevronRight, Play, RotateCcw } from 'lucide-react';
 import { useAuth, useData, useGroup } from '../lib/data/context';
@@ -54,6 +55,7 @@ function SessionMatchSummary({ session, m }: { session: Session; m: Match }) {
   const { href } = useGroup();
   const me = useScorer();
   const navigate = useNavigate();
+  const startingRef = useRef(false);
   const plan = useQueuePlan(session, 1, { checkpoint: false });
   const list = sortedMatches(session);
   const i = list.findIndex((x) => x.id === m.id);
@@ -109,7 +111,11 @@ function SessionMatchSummary({ session, m }: { session: Session; m: Match }) {
             <Button
               className="flex-1"
               onClick={() => {
-                const id = startMatch(session, { teamA: upNext.teamA, teamB: upNext.teamB }, me);
+                if (startingRef.current) return;
+                startingRef.current = true;
+                const id = startMatch(session, { teamA: upNext.teamA, teamB: upNext.teamB }, me, () => {
+                  startingRef.current = false;
+                });
                 navigate(href(`/sessions/${session.id}/matches/${id}`));
               }}
             >

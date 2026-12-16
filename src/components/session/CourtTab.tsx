@@ -1,10 +1,10 @@
 import clsx from 'clsx';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { CheckCircle2, Pencil, Play, Radio, Shuffle, UserPlus, Users } from 'lucide-react';
 import { useHoldUpdates } from '../../lib/appUpdate';
 import { useData, useGroup } from '../../lib/data/context';
-import { saveMatch, setNextPick, shuffleNext, startLiveScoring, startMatch } from '../../lib/data/mutations';
+import { saveAndStartMatch, saveMatch, setNextPick, shuffleNext, startLiveScoring, startMatch } from '../../lib/data/mutations';
 import { useQueuePlan } from '../../lib/data/usePlan';
 import { useScorer } from '../../lib/data/useScorer';
 import { useWinChance } from '../../lib/data/useWinChance';
@@ -13,7 +13,7 @@ import { maxPointsFor, validFinalScore } from '../../lib/engine/scoring';
 import type { PlannedMatch } from '../../lib/engine/scheduler';
 import { matchCode, oneDecimal } from '../../lib/format';
 import { levelName } from '../../lib/levels';
-import { checkScores, lineupComplete, lineupOptions, type LineupOption } from '../../lib/lineup';
+import { checkScores, lineupComplete, lineupOptions, resolveScoreDraft, scorePairKey, type LineupOption, type ScoreDraft } from '../../lib/lineup';
 import type { Lineup, Match, PlayerId, Session, Team } from '../../lib/types';
 import { Avatar } from '../ui/Avatar';
 import { Badge, LiveDot } from '../ui/Badge';
@@ -53,33 +53,59 @@ function NowPlaying({
   const navigate = useNavigate();
   const me = useScorer();
   const chance = skills ? chanceOf(match.teamA, match.teamB, skills) : null;
-  const [a, setA] = useState(match.scoreA?.toString() ?? '');
-  const [b, setB] = useState(match.scoreB?.toString() ?? '');
+  const savedA = match.scoreA?.toString() ?? '';
+  const savedB = match.scoreB?.toString() ?? '';
+  const [draftA, setDraftA] = useState<ScoreDraft | null>(null);
+  const [draftB, setDraftB] = useState<ScoreDraft | null>(null);
+  const a = resolveScoreDraft(match.scoreA, draftA);
+  const b = resolveScoreDraft(match.scoreB, draftB);
+  const setA = (value: string) => setDraftA({ base: savedA, value });
+  const setB = (value: string) => setDraftB({ base: savedB, value });
   const [stopped, setStopped] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const inputSig = `${a}:${b}:${stopped}`;
+  const [errorState, setErrorState] = useState<{ forSig: string; message: string } | null>(null);
+  const error = errorState && errorState.forSig === inputSig ? errorState.message : null;
   // An unusual final score the admin has been warned about once (saving it again keeps it).
   const [odd, setOdd] = useState<string | null>(null);
+  const savingRef = useRef(false);
+  const [saving, setSaving] = useState(false);
   // Being scored point by point on someone's phone: the score follows the scorer, not these boxes.
   const scoring = Boolean(match.log) || Boolean(match.scorer);
   const scorerPath = href(`/sessions/${session.id}/matches/${match.id}`);
-  const dirty = !scoring && (a !== (match.scoreA?.toString() ?? '') || b !== (match.scoreB?.toString() ?? '') || stopped);
+  const dirty = !scoring && (a !== savedA || b !== savedB || stopped);
   // Typed but not saved yet: a new version of the app waits instead of reloading the page.
   useHoldUpdates(isAdmin && dirty);
   const maxPoints = maxPointsFor(session.pointsToWin);
 
   const save = (thenStart: boolean) => {
-    const status = stopped ? 'unfinished' : 'completed';
+    if (savingRef.current) return;
+    const status: Match['status'] = stopped ? 'unfinished' : 'completed';
     const check = checkScores(a, b, status);
-    if (!check.ok) return setError(check.message);
-    setError(null);
+    if (!check.ok) return setErrorState({ forSig: inputSig, message: check.message });
+    setErrorState(null);
     if (status === 'completed' && check.scoreA !== null && check.scoreB !== null) {
       const key = `${check.scoreA}-${check.scoreB}`;
       if (!validFinalScore(check.scoreA, check.scoreB, session.pointsToWin, maxPoints) && odd !== key) return setOdd(key);
     }
-    saveMatch(session, { ...match, scoreA: check.scoreA, scoreB: check.scoreB, status });
-    if (thenStart && next) startMatch(session, { teamA: next.teamA, teamB: next.teamB });
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const updated: Match = { ...match, scoreA: check.scoreA, scoreB: check.scoreB, status };
+      const write = thenStart && next ? saveAndStartMatch(session, updated, { teamA: next.teamA, teamB: next.teamB }) : saveMatch(session, updated);
+      void write.then((ok) => {
+        if (!ok) {
+          savingRef.current = false;
+          setSaving(false);
+        }
+      });
+    } catch (e) {
+      savingRef.current = false;
+      setSaving(false);
+      throw e;
+    }
   };
-  const warned = odd !== null && odd === `${a.trim()}-${b.trim()}`;
+  const scoreKey = scorePairKey(a, b);
+  const warned = !stopped && odd !== null && scoreKey !== null && odd === scoreKey;
 
   const scoreBox = (value: string, set: (v: string) => void, label: string) => (
     <Input
@@ -134,22 +160,25 @@ function NowPlaying({
               {error && <Notice tone="bad">{error}</Notice>}
               {warned && (
                 <Notice tone="warn">
-                  {a}–{b} isn't a usual finish for a game to {session.pointsToWin} (win by 2, max {maxPoints}). Tap Save again to keep it.
+                  {a.trim()}–{b.trim()} isn't a usual finish for a game to {session.pointsToWin} (win by 2, max {maxPoints}). Tap Save again to keep it.
                 </Notice>
               )}
               <div className="grid grid-cols-2 gap-2 pb-1">
-                <Button variant="secondary" size="lg" onClick={() => save(false)}>
+                <Button variant="secondary" size="lg" onClick={() => save(false)} disabled={saving}>
                   Save result
                 </Button>
-                <Button variant="volt" size="lg" onClick={() => save(true)} disabled={!next}>
+                <Button variant="volt" size="lg" onClick={() => save(true)} disabled={!next || saving}>
                   Save &amp; next <Play size={16} />
                 </Button>
               </div>
               <button
                 type="button"
-                className="flex w-full items-center justify-center gap-1.5 rounded-full py-1.5 text-sm font-semibold text-court-ink/90 hover:bg-white/10"
+                disabled={saving}
+                className="flex w-full items-center justify-center gap-1.5 rounded-full py-1.5 text-sm font-semibold text-court-ink/90 hover:bg-white/10 disabled:opacity-45"
                 onClick={() => {
-                  startLiveScoring(session, match.id, me);
+                  const check = checkScores(a, b, 'live');
+                  const initial = check.ok && (check.scoreA !== null || check.scoreB !== null) ? { scoreA: check.scoreA ?? 0, scoreB: check.scoreB ?? 0 } : undefined;
+                  startLiveScoring(session, match.id, me, initial);
                   navigate(scorerPath);
                 }}
               >
@@ -216,6 +245,26 @@ export function CourtTab({ session, isAdmin }: { session: Session; isAdmin: bool
   const [editMatch, setEditMatch] = useState<Match | null>(null);
   const [attendee, setAttendee] = useState<PlayerId | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const matchKey = `${session.updatedAt ?? 0}:${matches.map((m) => m.id).join(',')}`;
+  const startingKeyRef = useRef<string | null>(null);
+  const [startingKey, setStartingKey] = useState<string | null>(null);
+  const starting = !live && startingKey === matchKey;
+
+  const startNext = () => {
+    if (!next || live || startingKeyRef.current === matchKey) return;
+    startingKeyRef.current = matchKey;
+    setStartingKey(matchKey);
+    try {
+      startMatch(session, { teamA: next.teamA, teamB: next.teamB }, undefined, () => {
+        startingKeyRef.current = null;
+        setStartingKey(null);
+      });
+    } catch (e) {
+      startingKeyRef.current = null;
+      setStartingKey(null);
+      throw e;
+    }
+  };
 
   const attendees = Object.entries(session.attendees).sort(([, a], [, b]) => a.order - b.order);
   const onCourt = new Set(live ? [...live.teamA, ...live.teamB] : []);
@@ -268,7 +317,7 @@ export function CourtTab({ session, isAdmin }: { session: Session; isAdmin: bool
                     <Shuffle size={15} /> Shuffle
                   </Button>
                   {!live && (
-                    <Button size="sm" className="ml-auto" onClick={() => startMatch(session, { teamA: next.teamA, teamB: next.teamB })}>
+                    <Button size="sm" className="ml-auto" onClick={startNext} disabled={starting}>
                       Start {matchCode(next.number)} <Play size={15} />
                     </Button>
                   )}

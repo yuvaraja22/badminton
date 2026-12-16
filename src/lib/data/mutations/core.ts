@@ -21,9 +21,15 @@ export function describe(e: unknown): string {
   return (e as Error)?.message ?? String(e);
 }
 
-/** Send a write without waiting for it; if the server refuses it, say so. */
-export function run(p: Promise<unknown>, what: string) {
-  trackWrite(p).catch((e) => toast(`${what} failed: ${describe(e)}`, 'error'));
+/** Send a write without waiting for it; if the server refuses it, say so. Resolves to whether it succeeded. */
+export function run(p: Promise<unknown>, what: string): Promise<boolean> {
+  return trackWrite(p).then(
+    () => true,
+    (e) => {
+      toast(`${what} failed: ${describe(e)}`, 'error');
+      return false;
+    },
+  );
 }
 
 /** A write the screen waits for (it still counts towards the Saving… indicator). */

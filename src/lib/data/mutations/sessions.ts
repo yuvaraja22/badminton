@@ -4,19 +4,14 @@ import { matchCode } from '../../format';
 import { newId } from '../../ids';
 import { sortedMatches } from '../../engine/games';
 import { scoresOf, typedLog } from '../../engine/scoring';
-import { matchChange, scoreText } from '../../edits';
+import { scoreText } from '../../edits';
+import { planSaveAndStartMatch, planStartMatch, prepareSavedMatch } from '../../sessionMatches';
 import type { Attendee, AttendeeStatus, EditEntry, Lineup, Match, PlayerId, ScorerInfo, ServeSide, Session } from '../../types';
 import { sessionData } from '../convert';
 import { editEntry, editor, groupRefs, putHistory, run, under } from './core';
 
 function lastNumber(session: Session): number {
   return sortedMatches(session).at(-1)?.number ?? 0;
-}
-
-function availableIds(session: Session): PlayerId[] {
-  return Object.entries(session.attendees)
-    .filter(([, a]) => a.status === 'available')
-    .map(([id]) => id);
 }
 
 export function createSession(input: {
@@ -60,7 +55,7 @@ export function createSession(input: {
  * Write changed / removed matches. Live sessions update single fields (safe with two admins);
  * completed sessions rewrite their match map and keep meta/history in sync in the same batch.
  */
-function writeMatches(session: Session, changed: Match[], removed: string[] = [], extra: Record<string, unknown> = {}, edits: EditEntry[] = []) {
+function writeMatches(session: Session, changed: Match[], removed: string[] = [], extra: Record<string, unknown> = {}, edits: EditEntry[] = []): Promise<boolean> {
   const { sessions, historyRef } = groupRefs();
   const ref = doc(sessions, session.id);
   const now = Date.now();
@@ -72,55 +67,44 @@ function writeMatches(session: Session, changed: Match[], removed: string[] = []
     const batch = writeBatch(db);
     batch.update(ref, { matches, ...extra, ...history, updatedAt: now });
     putHistory(batch, { ...session, ...extra, matches }, historyRef);
-    run(batch.commit(), 'Saving');
-    return;
+    return run(batch.commit(), 'Saving');
   }
   const updates: Record<string, unknown> = { ...extra, ...history, updatedAt: now };
   for (const m of changed) updates[`matches.${m.id}`] = m;
   for (const id of removed) updates[`matches.${id}`] = deleteField();
-  run(updateDoc(ref, updates), 'Saving');
+  return run(updateDoc(ref, updates), 'Saving');
 }
 
-/** Put a lineup on court as the next match (scored live on this phone when `scorer` is given). Returns its id. */
-export function startMatch(session: Session, lineup: Lineup, scorer?: ScorerInfo): string {
-  const id = newId();
-  const available = new Set([...availableIds(session), ...lineup.teamA, ...lineup.teamB]);
-  const match: Match = {
-    id,
-    number: lastNumber(session) + 1,
-    teamA: lineup.teamA,
-    teamB: lineup.teamB,
-    scoreA: null,
-    scoreB: null,
-    status: 'live',
-    available: [...available],
-    ...(scorer ? { scorer: { ...scorer, at: Date.now() } } : {}),
-    createdAt: Date.now(),
-    completedAt: null,
-  };
-  writeMatches(session, [match], [], { nextPick: null, shuffle: 0 });
-  return id;
+/**
+ * Put a lineup on court as the next match (scored live on this phone when `scorer` is given).
+ * Returns the started match's id, or the existing live match's id if one is already on court.
+ */
+export function startMatch(session: Session, lineup: Lineup, scorer?: ScorerInfo, onError?: () => void): string {
+  const { match, created } = planStartMatch(session, lineup, newId(), scorer);
+  if (!created) return match.id;
+  void writeMatches(session, [match], [], { nextPick: null, shuffle: 0 }).then((ok) => {
+    if (!ok) onError?.();
+  });
+  return match.id;
 }
 
 /**
  * Save a match's result (or any edit to it). A typed-in score that differs from the live log replaces
  * it (the rally stats then leave the match out).
  */
-export function saveMatch(session: Session, match: Match) {
-  const before = session.matches[match.id];
-  const available = new Set([...match.available, ...match.teamA, ...match.teamB]);
-  const done = match.status !== 'live';
-  const fromLog = match.log ? scoresOf(match.log) : null;
-  const logStale = fromLog !== null && (fromLog.a !== match.scoreA || fromLog.b !== match.scoreB);
-  const next: Match = {
-    ...match,
-    ...(logStale ? { log: '', typedPoints: 0 } : {}),
-    available: [...available],
-    scorer: done ? null : (match.scorer ?? null),
-    completedAt: done ? (match.completedAt ?? Date.now()) : null,
-  };
-  const change = matchChange(before, next);
-  writeMatches(session, [next], [], {}, change ? [editEntry(next.number, change)] : []);
+export function saveMatch(session: Session, match: Match): Promise<boolean> {
+  const { next, change } = prepareSavedMatch(session, match);
+  return writeMatches(session, [next], [], {}, change ? [editEntry(next.number, change)] : []);
+}
+
+/**
+ * Save the current match's result and put the next lineup on court in a single atomic write.
+ * Avoids duplicate live matches or intermediate states between saving and starting.
+ */
+export function saveAndStartMatch(session: Session, match: Match, nextLineup: Lineup | null): Promise<boolean> {
+  const { changed, change, started } = planSaveAndStartMatch(session, match, nextLineup, newId());
+  const extra = started ? { nextPick: null, shuffle: 0 } : {};
+  return writeMatches(session, changed, [], extra, change ? [editEntry(changed[0].number, change)] : []);
 }
 
 /** Delete a match and renumber the ones after it (catch-up windows shift with them). */
@@ -155,14 +139,16 @@ export function shuffleNext(session: Session) {
 // ---------------------------------------------------------------- live scoring
 
 /** Score this match point by point on this phone. A score typed in so far becomes the start of the log. */
-export function startLiveScoring(session: Session, matchId: string, scorer: ScorerInfo) {
+export function startLiveScoring(session: Session, matchId: string, scorer: ScorerInfo, initial?: { scoreA: number; scoreB: number }) {
   const m = session.matches[matchId];
   if (!m) return;
   const { sessions } = groupRefs();
-  const typed = m.log ? null : typedLog(m.scoreA ?? 0, m.scoreB ?? 0);
+  const scoreA = initial?.scoreA ?? m.scoreA ?? 0;
+  const scoreB = initial?.scoreB ?? m.scoreB ?? 0;
+  const typed = m.log ? null : typedLog(scoreA, scoreB);
   const fields: Record<string, unknown> = {
     scorer: { ...scorer, at: Date.now() },
-    ...(typed !== null ? { log: typed, typedPoints: typed.length, scoreA: m.scoreA ?? 0, scoreB: m.scoreB ?? 0 } : {}),
+    ...(typed !== null ? { log: typed, typedPoints: typed.length, scoreA, scoreB } : {}),
   };
   run(updateDoc(doc(sessions, session.id), { ...under(`matches.${matchId}`, fields), updatedAt: Date.now() }), 'Starting the live score');
 }

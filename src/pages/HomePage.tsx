@@ -50,9 +50,17 @@ function LiveSessionCard({ session }: { session: Session }) {
             <CourtMatch
               teamA={live.teamA}
               teamB={live.teamB}
-              // Scored point by point: everyone can follow the score from here.
-              scoreA={live.log || live.scorer ? <span className="font-score tabular text-[2.6rem] leading-none font-black">{live.scoreA ?? 0}</span> : undefined}
-              scoreB={live.log || live.scorer ? <span className="font-score tabular text-[2.6rem] leading-none font-black">{live.scoreB ?? 0}</span> : undefined}
+              // Scored point by point (or mid-game score saved): everyone can follow the score from here.
+              scoreA={
+                live.log || live.scorer || (live.scoreA != null && live.scoreB != null) ? (
+                  <span className="font-score tabular text-[2.6rem] leading-none font-black">{live.scoreA ?? 0}</span>
+                ) : undefined
+              }
+              scoreB={
+                live.log || live.scorer || (live.scoreA != null && live.scoreB != null) ? (
+                  <span className="font-score tabular text-[2.6rem] leading-none font-black">{live.scoreB ?? 0}</span>
+                ) : undefined
+              }
               className="min-h-40"
             />
             {plan && <ChanceBar chance={chanceOf(live.teamA, live.teamB, plan.skills)} onCourt className="px-1 pt-3" />}

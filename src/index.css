@@ -94,7 +94,7 @@
  * they picked Dark. The block is repeated for those two cases.
  */
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
+  :root:not([data-theme]) {
     color-scheme: dark;
     --bg: #0a1310;
     --surface: #111d19;
@@ -179,6 +179,54 @@
   --series-1: #c9ef3a;
   --teal: #5ccfc0;
   --orange: #fb923c;
+}
+
+/*
+ * Snow theme: crisp winter light surfaces, alpine navy court & dock, icy sky highlights,
+ * paired with gently falling periwinkle-blue snowflakes over the UI.
+ */
+:root[data-theme='snow'] {
+  color-scheme: light;
+  --bg: #f2f6fc;
+  --surface: #ffffff;
+  --surface-2: #e6eef9;
+  --ink: #111d30;
+  --muted: #556782;
+  --line: #d5e1f2;
+  --header: #f2f6fc;
+  --header-ink: #111d30;
+  --primary: #2c5cc5;
+  --primary-ink: #ffffff;
+  --primary-text: #2450b2;
+  --accent: #d33a1c;
+  --accent-ink: #ffffff;
+  --good: #186b48;
+  --good-bg: #daf1e5;
+  --bad: #b8321f;
+  --bad-bg: #fae2dc;
+  --warn: #8c580b;
+  --warn-bg: #f7e8cc;
+  --info-bg: #e6eef9;
+  --toast: #13233b;
+  --toast-ink: #f2f6fc;
+  --volt: #90d5ff;
+  --volt-ink: #0d1d34;
+  --court: #1b3d6e;
+  --court-deep: #10284c;
+  --court-ink: #f3f7fe;
+  --dock: #13233b;
+  --dock-ink: #a8b8d0;
+  --chip: #13233b;
+  --chip-ink: #f2f6fc;
+  --highlight: #c5e2ff;
+  --glow-1: rgb(125 182 255 / 0.28);
+  --glow-2: rgb(92 132 216 / 0.14);
+  --grain-opacity: 0.22;
+  --shadow-card: 0 1px 0 rgb(17 29 48 / 0.04), 0 8px 24px -12px rgb(34 62 115 / 0.16);
+  --series-1: #2c5cc5;
+  --teal: #0e7490;
+  --orange: #c2410c;
+  --snow-flake: #5f7ec9;
 }
 
 /* Charts: recessive hairline grid, muted ticks; marks carry the series color. */
@@ -309,9 +357,62 @@ dialog::backdrop {
   animation: rise 0.35s ease-out both;
 }
 
+/* Snowfall: each flake drops on the outer wrapper while swaying and slowly spinning inside. */
+@keyframes snowfall-drop {
+  from {
+    transform: translate3d(0, -28px, 0);
+  }
+  to {
+    transform: translate3d(0, calc(100vh + 28px), 0);
+  }
+}
+@keyframes snowfall-sway {
+  from {
+    transform: translate3d(calc(var(--sf-sway, 20px) * -1), 0, 0);
+  }
+  to {
+    transform: translate3d(var(--sf-sway, 20px), 0, 0);
+  }
+}
+@keyframes snowfall-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+.snowflake-drop {
+  position: absolute;
+  top: 0;
+  left: var(--sf-x);
+  color: var(--snow-flake, #5f7ec9);
+  will-change: transform;
+  animation: snowfall-drop var(--sf-fall, 16s) linear var(--sf-delay, 0s) infinite;
+}
+.snowflake-sway {
+  display: block;
+  will-change: transform;
+  animation: snowfall-sway var(--sf-sway-dur, 6s) ease-in-out var(--sf-sway-delay, 0s) infinite alternate;
+}
+.snowflake-spin {
+  display: block;
+  will-change: transform;
+  animation: snowfall-spin var(--sf-spin-dur, 24s) linear var(--sf-spin-delay, 0s) infinite;
+}
+.snowflake-spin-ccw {
+  animation-direction: reverse;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-shuttle,
-  .animate-rise {
+  .animate-rise,
+  .snowflake-sway,
+  .snowflake-spin {
     animation: none;
+  }
+  .snowflake-drop {
+    animation: none;
+    top: var(--sf-rest-y, 20%);
   }
 }

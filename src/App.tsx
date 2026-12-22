@@ -5,6 +5,7 @@ import { UserAuthProvider } from './lib/data/UserAuthProvider';
 import { firebaseConfigured } from './lib/firebase';
 import { DEFAULT_GROUP_SLUG, getLastGroupSlug, groupHref } from './lib/groups';
 import { GroupGate } from './components/layout/GroupGate';
+import { Snowfall } from './components/Snowfall';
 import { Empty, Spinner } from './components/ui/Card';
 import HomePage from './pages/HomePage';
 import SessionsPage from './pages/SessionsPage';
@@ -139,6 +140,7 @@ export default function App() {
   return (
     <UserAuthProvider>
       <RouterProvider router={router} />
+      <Snowfall />
     </UserAuthProvider>
   );
 }

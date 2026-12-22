@@ -207,8 +207,8 @@ export function AppShell() {
       </main>
 
       {/* Floating dock: the active tab is a volt pill. */}
-      <nav className="fixed inset-x-0 bottom-0 z-40 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]" aria-label="Main">
-        <div className="mx-auto flex max-w-md gap-0.5 rounded-full border border-white/5 bg-dock p-1.5 text-dock-ink shadow-[0_18px_40px_-12px_rgb(6_14_11/0.6)]">
+      <nav className="pointer-events-none fixed inset-x-0 bottom-0 z-40 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]" aria-label="Main">
+        <div className="pointer-events-auto mx-auto flex max-w-md gap-0.5 rounded-full border border-white/5 bg-dock p-1.5 text-dock-ink shadow-[0_18px_40px_-12px_rgb(6_14_11/0.6)]">
           {items.map(({ to, label, icon: Icon, end, dot }: (typeof items)[number] & { end?: boolean; dot?: boolean }) => (
             <NavLink
               key={to}

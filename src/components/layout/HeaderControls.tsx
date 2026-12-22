@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { LogIn, Monitor, Moon, Sun } from 'lucide-react';
+import { LogIn, Monitor, Moon, Snowflake, Sun } from 'lucide-react';
 import { useUserAuth } from '../../lib/data/context';
 import { usingEmulators } from '../../lib/firebase';
 import { useThemePref } from '../../lib/theme';
@@ -32,10 +32,10 @@ export function EmulatorSignIn({ open, onClose }: { open: boolean; onClose: () =
   );
 }
 
-/** Light / Dark / follow the phone. Remembered on this device. */
+/** Light / Dark / Snow / follow the phone. Remembered on this device. */
 export function ThemeMenu() {
   const [pref, setPref] = useThemePref();
-  const Icon = pref === 'light' ? Sun : pref === 'dark' ? Moon : Monitor;
+  const Icon = pref === 'light' ? Sun : pref === 'dark' ? Moon : pref === 'snow' ? Snowflake : Monitor;
   return (
     <Menu
       label="Theme"
@@ -44,6 +44,7 @@ export function ThemeMenu() {
         { label: 'Match device', icon: <Monitor size={16} />, checked: pref === 'system', onClick: () => setPref('system') },
         { label: 'Light', icon: <Sun size={16} />, checked: pref === 'light', onClick: () => setPref('light') },
         { label: 'Dark', icon: <Moon size={16} />, checked: pref === 'dark', onClick: () => setPref('dark') },
+        { label: 'Snow', icon: <Snowflake size={16} />, checked: pref === 'snow', onClick: () => setPref('snow') },
       ]}
     />
   );

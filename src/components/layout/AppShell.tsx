@@ -19,6 +19,7 @@ import { useAllGroups } from '../../lib/data/useAllGroups';
 import { useLinkClaims } from '../../lib/data/useClaims';
 import { usingEmulators } from '../../lib/firebase';
 import { displayGroupName, getVisitedGroups, groupHref, recordVisitedGroup, subscribeVisitedGroups } from '../../lib/groups';
+import { DockSnowman } from '../DockSnowman';
 import { OpenInAppTip } from '../InstallCard';
 import { Logo } from '../Logo';
 import { SyncPill } from '../SyncPill';
@@ -208,7 +209,8 @@ export function AppShell() {
 
       {/* Floating dock: the active tab is a volt pill. */}
       <nav className="pointer-events-none fixed inset-x-0 bottom-0 z-40 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]" aria-label="Main">
-        <div className="pointer-events-auto mx-auto flex max-w-md gap-0.5 rounded-full border border-white/5 bg-dock p-1.5 text-dock-ink shadow-[0_18px_40px_-12px_rgb(6_14_11/0.6)]">
+        <div className="pointer-events-auto relative mx-auto flex max-w-md gap-0.5 rounded-full border border-white/5 bg-dock p-1.5 text-dock-ink shadow-[0_18px_40px_-12px_rgb(6_14_11/0.6)]">
+          <DockSnowman />
           {items.map(({ to, label, icon: Icon, end, dot }: (typeof items)[number] & { end?: boolean; dot?: boolean }) => (
             <NavLink
               key={to}

@@ -1,12 +1,13 @@
 import { useEffect, useSyncExternalStore } from 'react';
 
-/** "system" follows the phone's light/dark setting; "snow" enables the winter palette and falling snowflakes. Stored per device only. */
+/** Default is "snow" (winter palette + falling snowflakes); "system" follows the device's light/dark setting. Stored per device only. */
 export type ThemePref = 'system' | 'light' | 'dark' | 'snow';
 
 type BaseThemePref = Exclude<ThemePref, 'snow'>;
 
 const KEY = 'theme';
 const PREV_KEY = 'theme.prev';
+const DEFAULT_THEME: ThemePref = 'snow';
 
 // Browser/status-bar color per theme (matches the header).
 const BAR: Record<'light' | 'dark' | 'snow', string> = {
@@ -16,7 +17,7 @@ const BAR: Record<'light' | 'dark' | 'snow', string> = {
 };
 
 const listeners = new Set<() => void>();
-let fallbackPref: ThemePref = 'system';
+let fallbackPref: ThemePref = DEFAULT_THEME;
 let fallbackPrev: BaseThemePref = 'system';
 let storageUnavailable = false;
 
@@ -25,7 +26,7 @@ function notify() {
 }
 
 export function parseThemePref(value: string | null): ThemePref {
-  return value === 'light' || value === 'dark' || value === 'snow' ? value : 'system';
+  return value === 'system' || value === 'light' || value === 'dark' || value === 'snow' ? value : DEFAULT_THEME;
 }
 
 function parseBaseThemePref(value: string | null): BaseThemePref {
@@ -88,8 +89,7 @@ export function setThemePref(next: ThemePref) {
       localStorage.setItem(KEY, 'snow');
     } else {
       localStorage.removeItem(PREV_KEY);
-      if (next === 'system') localStorage.removeItem(KEY);
-      else localStorage.setItem(KEY, next);
+      localStorage.setItem(KEY, next);
     }
     storageUnavailable = false;
   } catch {
@@ -101,7 +101,7 @@ export function setThemePref(next: ThemePref) {
   notify();
 }
 
-/** Toggle Snow theme on or off, returning to whichever non-snow theme was active before. */
+/** Toggle Snow theme on or off, returning to whichever non-snow theme was active before (or device default). */
 export function toggleSnowTheme() {
   const current = getThemePref();
   if (current === 'snow') {
@@ -127,7 +127,7 @@ export function subscribeThemePref(fn: () => void): () => void {
 }
 
 export function useThemePref(): [ThemePref, (pref: ThemePref) => void] {
-  const pref = useSyncExternalStore<ThemePref>(subscribeThemePref, getThemePref, () => 'system');
+  const pref = useSyncExternalStore<ThemePref>(subscribeThemePref, getThemePref, () => DEFAULT_THEME);
 
   useEffect(() => {
     applyThemePref(pref);

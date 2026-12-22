@@ -15,16 +15,17 @@ function mockLocalStorage() {
 describe('theme preferences', () => {
   afterEach(() => {
     mockLocalStorage();
-    setThemePref('system');
+    setThemePref('snow');
     vi.unstubAllGlobals();
   });
 
-  it('parses known theme preferences and falls back to system', () => {
+  it('parses known theme preferences and defaults to snow', () => {
+    expect(parseThemePref('system')).toBe('system');
     expect(parseThemePref('light')).toBe('light');
     expect(parseThemePref('dark')).toBe('dark');
     expect(parseThemePref('snow')).toBe('snow');
-    expect(parseThemePref(null)).toBe('system');
-    expect(parseThemePref('unknown')).toBe('system');
+    expect(parseThemePref(null)).toBe('snow');
+    expect(parseThemePref('unknown')).toBe('snow');
   });
 
   it('picks the matching status-bar color for each theme', () => {
@@ -38,17 +39,17 @@ describe('theme preferences', () => {
     expect(themeColorFor('system', true)).toBe('#0a1310');
   });
 
-  it('persists snow theme and restores the prior theme when toggled off', () => {
+  it('defaults to snow on a fresh device and persists explicit selections including system', () => {
     const store = mockLocalStorage();
 
-    // Starting from system -> toggle on -> toggle off returns to system.
+    // Fresh device defaults to snow; toggling off switches to system (saved explicitly) and toggling back restores snow.
+    expect(getThemePref()).toBe('snow');
+    toggleSnowTheme();
     expect(getThemePref()).toBe('system');
+    expect(store.get('theme')).toBe('system');
     toggleSnowTheme();
     expect(getThemePref()).toBe('snow');
     expect(store.get('theme')).toBe('snow');
-    toggleSnowTheme();
-    expect(getThemePref()).toBe('system');
-    expect(store.has('theme')).toBe(false);
 
     // Starting from dark -> toggle on -> toggle off returns to dark.
     setThemePref('dark');
@@ -79,12 +80,12 @@ describe('theme preferences', () => {
     const calls: string[] = [];
     const unsubscribe = subscribeThemePref(() => calls.push(getThemePref()));
 
-    setThemePref('snow');
+    toggleSnowTheme();
     toggleSnowTheme();
     unsubscribe();
     setThemePref('dark');
 
-    expect(calls).toEqual(['snow', 'system']);
+    expect(calls).toEqual(['system', 'snow']);
   });
 
   it('keeps working in memory when storage throws', () => {

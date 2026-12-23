@@ -11,7 +11,7 @@
       // Apply the saved theme choice before the page paints (Snow by default; no flash of the wrong theme).
       (function () {
         try {
-          var t = localStorage.getItem('theme');
+          var t = localStorage.getItem('theme.v2');
           var pref = t === 'system' || t === 'light' || t === 'dark' || t === 'snow' ? t : 'snow';
           if (pref === 'system') document.documentElement.removeAttribute('data-theme');
           else document.documentElement.setAttribute('data-theme', pref);

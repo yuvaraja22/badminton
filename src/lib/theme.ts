@@ -5,8 +5,9 @@ export type ThemePref = 'system' | 'light' | 'dark' | 'snow';
 
 type BaseThemePref = Exclude<ThemePref, 'snow'>;
 
-const KEY = 'theme';
-const PREV_KEY = 'theme.prev';
+// Versioned key (v2) resets pre-Snow Light/Dark overrides once so everyone lands on Snow by default.
+const KEY = 'theme.v2';
+const PREV_KEY = 'theme.v2.prev';
 const DEFAULT_THEME: ThemePref = 'snow';
 
 // Browser/status-bar color per theme (matches the header).

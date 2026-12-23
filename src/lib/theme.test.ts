@@ -39,26 +39,29 @@ describe('theme preferences', () => {
     expect(themeColorFor('system', true)).toBe('#0a1310');
   });
 
-  it('defaults to snow on a fresh device and persists explicit selections including system', () => {
+  it('defaults to snow on a fresh device (and resets legacy overrides once) while persisting new selections', () => {
     const store = mockLocalStorage();
 
-    // Fresh device defaults to snow; toggling off switches to system (saved explicitly) and toggling back restores snow.
+    // Legacy Light/Dark overrides stored under the old 'theme' key are ignored so everyone lands on Snow once.
+    store.set('theme', 'dark');
     expect(getThemePref()).toBe('snow');
+
+    // Fresh device defaults to snow; toggling off switches to system (saved explicitly) and toggling back restores snow.
     toggleSnowTheme();
     expect(getThemePref()).toBe('system');
-    expect(store.get('theme')).toBe('system');
+    expect(store.get('theme.v2')).toBe('system');
     toggleSnowTheme();
     expect(getThemePref()).toBe('snow');
-    expect(store.get('theme')).toBe('snow');
+    expect(store.get('theme.v2')).toBe('snow');
 
     // Starting from dark -> toggle on -> toggle off returns to dark.
     setThemePref('dark');
     toggleSnowTheme();
     expect(getThemePref()).toBe('snow');
-    expect(store.get('theme.prev')).toBe('dark');
+    expect(store.get('theme.v2.prev')).toBe('dark');
     toggleSnowTheme();
     expect(getThemePref()).toBe('dark');
-    expect(store.has('theme.prev')).toBe(false);
+    expect(store.has('theme.v2.prev')).toBe(false);
 
     // Starting from light -> setThemePref('snow') -> toggleSnowTheme returns to light.
     setThemePref('light');
@@ -72,7 +75,7 @@ describe('theme preferences', () => {
     setThemePref('snow');
     setThemePref('light');
     expect(getThemePref()).toBe('light');
-    expect(store.has('theme.prev')).toBe(false);
+    expect(store.has('theme.v2.prev')).toBe(false);
   });
 
   it('notifies subscribers when theme changes', () => {
